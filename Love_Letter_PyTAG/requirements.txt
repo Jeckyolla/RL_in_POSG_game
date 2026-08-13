@@ -1,0 +1,4 @@
+numpy==2.3.4
+torch==2.9.0
+JPype1==1.6.0
+-e ./third_party/PyTAG

@@ -1,0 +1,890 @@
+import random
+import torch
+from typing import Dict, List, Optional, Tuple
+
+class LetterEnv:
+    """My version of Love Letter game environment (All Python code, no Java)"""
+
+    def __init__(self, n_players: int = 3, seed: Optional[int] = None, verbose: bool = True):
+        self.n_players = int(n_players)
+        self.verbose = bool(verbose)
+        self.seed = random.randint(0, 114514) if seed is None else seed
+        self._rng = random.Random(self.seed)
+
+        # Define the initial deck composition: name -> amount
+        self.letters_init: Dict[str, int] = {
+            "Guard": 5,
+            "Priest": 2,
+            "Baron": 2,
+            "Handmaid": 2,
+            "Prince": 2,
+            "King": 1,
+            "Countess": 1,
+            "Princess": 1,
+        }
+
+        # Define the card scores: name -> score
+        self.letters_score: Dict[str, int] = {
+            "Guard": 1,
+            "Priest": 2,
+            "Baron": 3,
+            "Handmaid": 4,
+            "Prince": 5,
+            "King": 6,
+            "Countess": 7,
+            "Princess": 8,
+        }
+        # Define the card names by score: score -> name
+        self.letters_name: Dict[int, str] = {v: k for k, v in self.letters_score.items()}
+
+        # Prepare for Observation
+        self.one_hot_letters = [0] * len(self.letters_init)
+        self.one_hot_letters_with_no = [0] * (len(self.letters_init) + 1)
+        self.observation_space = 21 * self.n_players + 28
+        self.central_observation_space = self.observation_space + len(self.one_hot_letters) * 2
+        self.original_letters_count = sum(self.letters_init.values()) - self.n_players - 1
+        self.letters_name_order = ["Guard","Priest","Baron","Handmaid","Prince","King","Countess","Princess"]
+
+        # Define the action space
+        # - Base actions = Guard (n_opp * 7) + Priest (n_opp) + Baron (n_opp) + Maid (1) + Prince (n_players) + King (n_opp) + Countess (1) + Princess (1)
+        # - Plus no-effect actions for each card type (8)
+        self.action_space = self._compute_action_space()
+
+        # Define the number of tokens needed to win based on the number of players
+        if self.n_players == 2:
+            self.tokens_to_win = 7
+        elif self.n_players == 3:
+            self.tokens_to_win = 5
+        elif self.n_players == 4:
+            self.tokens_to_win = 4
+        else:
+            print("We do not support more than 4 players.")
+            return
+
+        # Initialize the game state
+        self.reset()
+
+    # -------------------------- Reset / State --------------------------
+    def reset(self) ->None:
+        """Start a new match"""
+        self.Player_tokens: List[int] = [0 for _ in range(self.n_players)]
+        self.overtime = False
+        self.done = False
+        self.game_winner: int = None
+
+        self.reset_round(start_player=0)
+
+    def reset_round(self, start_player: int) -> None:
+        """Start a new round."""
+        self.current_player = int(start_player) % self.n_players
+
+        # Real deck state (drawing cards will change the real deck)
+        self.letters: Dict[str, int] = self.letters_init.copy()
+        self.left_letters_count = sum(self.letters.values())
+
+        # Public_memory: Only remove cards that have been publicly revealed (played/discarded/revealed on elimination, etc.).
+        # At the start of the game, no cards have been publicly revealed.
+        self.Public_memory: Dict[str, int] = self.letters_init.copy()
+
+        # Player states
+        self.Player_hands: List[List[str]] = [["No", "No"] for _ in range(self.n_players)]
+        self.Player_lives: List[bool] = [True for _ in range(self.n_players)]
+        self.Player_played: List[str] = ["No" for _ in range(self.n_players)]
+        self.Player_protected: List[bool] = [False for _ in range(self.n_players)]
+
+        # Player known information (private information obtained through Priest/Baron/King, etc.)
+        # Player_sure_known[observer][target] = card_name (None if unknown)
+        self.Player_sure_known: List[List[Optional[str]]] = [[None] * self.n_players for _ in range(self.n_players)]
+
+        # Burn card (this card will be hidden, unless a player discards and the deck is empty)
+        self.the_remove_card = self.random_remove_letter()
+
+        # Initial stage: Each player draws 1 card (hidden)
+        for pid in range(self.n_players):
+            self.draw_letter(pid)
+
+        # Let the first acting player enter the "after drawing, can act" state
+        self.start_turn(self.current_player)
+
+        # Verbose output for debugging
+        if self.verbose:
+            print(f"Started hand: {self.Player_hands}")
+            for i in range(self.n_players):
+                print(f"Player {i} memory_pool: {self.get_player_memory_pool(i)}")
+                print(f"Player {i} played card: {self.Player_played[i]}")
+
+    # -------------------------- Round / Match --------------------------
+
+    def end_round(self, winners: List[int]) -> None:
+        """When the round ends, the winners get tokens, then start the next round or end the game"""
+
+        for w in winners:
+            self.Player_tokens[w] += 1
+
+        if self.verbose:
+            print(f"[ROUND END] winners={winners} tokens={self.Player_tokens} target={self.tokens_to_win}")
+
+        # The only player to reach Tokens_to_win wins the game
+        match_winners = [pid for pid, t in enumerate(self.Player_tokens) if t >= self.tokens_to_win]
+        if len(match_winners) == 1:
+            self.done = True
+            self.game_winner = match_winners[0]
+            if self.verbose:
+                print(f"[MATCH END] winners is Player {match_winners[0]} . tokens={self.Player_tokens}")
+            return
+        elif len(match_winners) >= 2:
+            self.overtime = True
+            for pid in range(self.n_players):
+                self.Player_tokens[pid] -= 1
+
+        # Start a new round
+        self.reset_round(start_player=self.current_player)
+
+    # -------------------------- Memory Model --------------------------
+
+    def get_player_memory_pool(self, player_id: int) -> Dict[str, int]:
+        """
+        The player's "memory pool" (from the player's perspective, which cards might still be unknown).
+        Calculation as follows:
+        The player's "memory pool" = (public card pool) - (the player's current hand) - (the player's known information, e.g., through Priest/King, etc.)
+
+        Public card pool only removes *publicly revealed* cards (cards that have been played/disclosed/revealed during elimination, etc.)
+        Player known information and current hand are private information, so they do not affect the public card pool
+        """
+        pool = self.Public_memory.copy()
+
+        # remove the player's own hand cards from the public memory pool
+        for card in self.Player_hands[player_id]:
+            if card != "No":
+                pool[card] -= 1
+
+        # remove the cards that the player knows for sure about other players from the public memory pool
+        for tid in range(self.n_players):
+            if tid == player_id or not self.Player_lives[tid]:
+                continue
+            known = self.Player_sure_known[player_id][tid]
+            if known is not None:
+                pool[known] -= 1
+
+        # Debugging: If the memory pool has negative values, it indicates a bug in the game logic
+        for k, v in pool.items():
+            if v < 0:
+                raise ValueError(
+                    f"memory_pool negative for player {player_id}: {k}={v}. "
+                    f"Public_memory={self.Public_memory}, hand={self.Player_hands[player_id]}"
+                )
+        return pool
+    
+    def _update_known_after_discard_loss(self, target_id: int) -> None:
+        """
+        Let all players' known information about the target player become invalid.
+        When the target player's hand changes, causing previously known information to become invalid, call this method.
+        (For example, Prince discards + draws, elimination, etc.)
+        """
+        for obs in range(self.n_players):
+            self.Player_sure_known[obs][target_id] = None
+
+    def _update_known_after_play(self, target_id: int, played_card: str) -> None:
+        """
+        While the target player plays a card, update the known information about the target player.
+        If the observer previously knew that the target player had the played card, that knowledge is now invalid.
+        Otherwise, the observer's previously known card is still in the target player's hand, so we keep that card.
+        """
+        if played_card is None:
+            return
+        for obs in range(self.n_players):
+            if self.Player_sure_known[obs][target_id] == played_card:
+                self.Player_sure_known[obs][target_id] = None
+
+    def _reveal_public_card(self, card: Optional[str]) -> None:
+        """The card information has become public information -> remove it from the public card pool."""
+        if card is None or card == "No":
+            return
+        if card not in self.Public_memory:
+            raise ValueError(f"Unknown card in public reveal: {card}")
+        self.Public_memory[card] -= 1
+        if self.Public_memory[card] < 0:
+            raise ValueError(
+                f"Public_memory negative for {card}. This means you revealed more {card} than exist."
+            )
+    # -------------------------- Additional situation --------------------------
+
+    def _advance_to_next_actor(self) -> None:
+        """If the current player has been eliminated, clear all states of that player and move to the next player."""
+        while not self.Player_lives[self.current_player]:
+            self.Player_played[self.current_player] = "No"
+            self.Player_protected[self.current_player] = False
+            self.current_player = (self.current_player + 1) % self.n_players
+
+    # -------------------------- Action Space --------------------------
+
+    def _compute_action_space(self) -> int:
+        n_opp = self.n_players - 1
+        base_total = (
+            n_opp * 7
+            + n_opp
+            + n_opp
+            + 1
+            + self.n_players
+            + n_opp
+            + 1
+            + 1
+        )
+        no_effect_total = len(self.letters_score)  # 8
+        return base_total + no_effect_total
+
+    def _available_letters(self) -> List[str]:
+        """return a list of letters that are still available in the deck (not yet drawn)"""
+        return [letter for letter, count in self.letters.items() for _ in range(count)]
+
+    # -------------------------- Core Game Ops --------------------------
+
+    def random_remove_letter(self) -> str:
+        """Randomly remove a letter from the deck as a burn card (hidden)."""
+        available_letters = self._available_letters()
+        if not available_letters:
+            raise RuntimeError("Deck is empty: cannot remove a letter.")
+        drawn_letter = self._rng.choice(available_letters)
+        self.letters[drawn_letter] -= 1
+        self.left_letters_count -= 1
+        return drawn_letter
+    
+    def start_turn(self, player_id: int) -> Optional[Tuple[List[int], int]]:
+        """
+        Epoch start: The player draws a card and prepares to act.
+        - Clear the player's protection status (Handmaid effect lasts until the start of your next turn)
+        - Check if there is only one player left -> Check terminal condition, return winner
+        - Draw a card to make the player's hand two cards -> Check terminal condition, return winner
+        """
+        # The player should be alive when entering the start_turn() function
+        if not self.Player_lives[player_id]:
+            raise ValueError("Player should alive in start_turn() function")
+
+        # Start of the turn: Clear the protection status (Handmaid effect lasts until the start of your next turn)
+        if self.Player_protected[player_id]:
+            self.Player_protected[player_id] = False
+
+        # Check if there is only one player left -> Check terminal condition, return winner
+        winner = self.check_only_one_player()
+        if winner is not None:
+            if self.verbose:
+                print(f"There is only one player. The winner is Players {winner}")
+            return [winner], winner
+        
+        # Draw phase: Only draw if there is an empty slot in the hand (normal turns should have one slot as "No")
+        hand = self.Player_hands[player_id]
+        if "No" in hand:
+            if self.verbose:
+                print(f"Player {player_id} prepare to draw a letter.")
+            drawn, winners = self.draw_letter(player_id)
+            if self.verbose and drawn is not None:
+                print(f"Player {player_id} Hands: {self.Player_hands[player_id]}")
+
+            # If deck is empty, return winners
+            if drawn is None and winners is not None:
+                if self.verbose:
+                    print(f"Deck is empty. The winners are Players {winners}")
+                if len(winners) == 1:
+                    return winners, winners[0]
+                else:
+                    return winners, player_id
+        else:
+            raise ValueError("Player hand is full before draw. Turn-start draw should have a slot.")
+        
+        return None
+
+    def draw_letter(self, player_id: int) -> Tuple[Optional[str], Optional[List[int]]]:
+        """
+        Draw a letter from the deck and add it to the player's hand (hidden).
+        """
+        available = self._available_letters()
+
+        # If the deck is empty, return the winners
+        if not available:
+            winners = self.check_no_card()
+            return None, winners
+
+        drawn_letter = self._rng.choice(available)
+
+        hand = self.Player_hands[player_id]
+        if hand[0] == "No":
+            hand[0] = drawn_letter
+        elif hand[1] == "No":
+            hand[1] = drawn_letter
+        else:
+            raise RuntimeError("Player hand is full (both slots occupied).")
+
+        self.letters[drawn_letter] -= 1
+        self.left_letters_count -= 1
+        return drawn_letter, None
+
+    def get_hand_card(self, player_id: int) -> str:
+        """Find the card in the player's hand."""
+        left = self.Player_hands[player_id][0]
+        right = self.Player_hands[player_id][1]
+        if left != "No":
+            return left
+        if right != "No":
+            return right
+        raise ValueError("Player should have at least one card.")
+
+    def play_letter(self, player_id: int, card: str) -> None:
+        """
+        Player plays (discards) a card -> public information.
+        - Remove from player's hand
+        - Update Player played table
+        - Update Public_memory table (because everyone has seen this card)
+        """
+        hand = self.Player_hands[player_id]
+        if card not in hand:
+            raise ValueError("Player does not have the specified card to play.")
+        idx = hand.index(card)
+        hand[idx] = "No"
+        self.Player_played[player_id] = card
+        self._reveal_public_card(card)
+        self._update_known_after_play(player_id, card)
+
+    def discard_and_draw_letter(self, player_id: int) -> None:
+        """
+        Prince effect: The player discards their hand (publicly), then draws a card.
+        If the deck is empty, the player receives a burn card (visible only to themselves).
+        """
+        # Hand replaced -> Any previous sure known information about this player will become invalid.
+        self._update_known_after_discard_loss(player_id)
+
+        # Get the player's hand and discard it (publicly)
+        discarded = self.get_hand_card(player_id)
+
+        self.Player_hands[player_id][0] = "No"
+        self.Player_hands[player_id][1] = "No"
+        self._reveal_public_card(discarded)
+
+        # If the discarded card is the Princess, the player is eliminated (discard phase is public)
+        if discarded == "Princess":
+            self._eliminate(player_id, is_public=False)
+            return
+
+        # If the deck is empty, the player receives the burn card (visible only to themselves)
+        if not self._available_letters():
+            self.Player_hands[player_id][0] = self.the_remove_card
+        else:
+            self.draw_letter(player_id)
+
+    # -------------------------- Terminal Checks --------------------------
+
+    def check_no_card(self) -> Optional[List[int]]:
+        """check the deck count, if it's 0, then calculate the scores and return the winners"""
+
+        if self.left_letters_count != 0:
+            return None
+
+        alive_scores: List[Tuple[int, int]] = []
+        for pid in range(self.n_players):
+
+            # Only consider players who are still alive
+            if not self.Player_lives[pid]:
+                continue
+
+            # Find the player's hand card and its score
+            card = self.get_hand_card(pid)
+            score = self.letters_score[card]
+            alive_scores.append((pid, score))
+
+        # Find the maximum score among alive players and return the list of winners
+        best = max(score for _, score in alive_scores)
+        winners = [pid for pid, score in alive_scores if score == best]
+
+        return winners
+
+    def check_only_one_player(self) -> Optional[int]:
+        """Check if only one player is left"""
+        if sum(self.Player_lives) == 1:
+            return self.Player_lives.index(True)
+        return None
+
+    # -------------------------- Actions Encoding --------------------------
+
+    def _available_actions(self, player_id: int, card1: str, card2: str) -> List[int]:
+        """Return the list of available action indices for the current player (excluding eliminated targets)"""
+        n_opp = self.n_players - 1
+
+        sizes = {
+            "Guard": n_opp * 7,
+            "Priest": n_opp,
+            "Baron": n_opp,
+            "Handmaid": 1,
+            "Prince": self.n_players,
+            "King": n_opp,
+            "Countess": 1,
+            "Princess": 1,
+        }
+        order = ["Guard", "Priest", "Baron", "Handmaid", "Prince", "King", "Countess", "Princess"]
+
+        if card1 not in sizes or card2 not in sizes:
+            raise ValueError(f"Unknown card: {card1} or {card2}")
+        
+        # When the player has Countess and either King or Prince, they must play Countess (only one action available)
+        if "Countess" in (card1, card2) and ("King" in (card1, card2) or "Prince" in (card1, card2)):
+            start = sum(sizes[c] for c in order[:order.index("Countess")])
+            return [start]
+
+        res: List[int] = []
+        x = [card1, card2]
+        if card1 == card2:
+            x = [card1]  # Only one card type to consider
+        for card in x:
+            start = sum(sizes[c] for c in order[:order.index(card)])
+            total = sizes[card]
+            end = start + total
+
+            if card in {"Guard", "Priest", "Baron", "King"}:
+                # Every opponent corresponds to a segment of actions (Guard=7, others=1)
+                per_target = total // n_opp
+                actions: List[int] = []
+
+                # opponent's order: after player_id, in order, skipping self
+                opp_ids = [(player_id + k) % self.n_players for k in range(1, self.n_players)]
+
+                for j, tid in enumerate(opp_ids):
+
+                    # If the target is eliminated or protected, skip that target's action segment
+                    if (not self.Player_lives[tid]) or self.Player_protected[tid]:
+                        continue
+                    
+                    seg_start = start + j * per_target
+                    seg_end = seg_start + per_target
+                    actions.extend(range(seg_start, seg_end))
+
+                res.extend(actions)
+
+                # If all other players are protected or eliminated, the card becomes ineffective
+                if all((not self.Player_lives[tid]) or self.Player_protected[tid] for tid in opp_ids):
+                    res.append(self._encode_no_effect(card))
+                continue
+
+            if card == "Prince":
+                actions = []
+                for tid in range(self.n_players):
+
+                    # If the target is eliminated or protected, skip that target's action segment
+                    if not self.Player_lives[tid] or self.Player_protected[tid]:
+                        continue
+                    actions.append(start + tid)
+                res.extend(actions)
+                continue
+
+            res.extend(list(range(start, end)))
+
+        return res
+
+    def _encode_no_effect(self, card: str) -> int:
+        """Map no-effect action indices"""
+        base_total = self.action_space - len(self.letters_score)
+        return base_total + (self.letters_score[card] - 1)
+
+    def _decode_action(self, player_id: int, action_idx: int) -> Dict[str, Optional[object]]:
+        """Decode the action index to the corresponding card and parameters"""
+        n_opp = self.n_players - 1
+        order = ["Guard", "Priest", "Baron", "Handmaid", "Prince", "King", "Countess", "Princess"]
+        base_total = self.action_space - len(self.letters_score)
+
+        # No available player to target
+        if action_idx >= base_total:
+            card_score = (action_idx - base_total) + 1
+            if card_score not in self.letters_name:
+                raise ValueError("No-effect card_score out of range.")
+            card = self.letters_name[card_score]
+            return {"card": card, "target": None, "guess": None}
+
+        sizes = {
+            "Guard": n_opp * 7,
+            "Priest": n_opp,
+            "Baron": n_opp,
+            "Handmaid": 1,
+            "Prince": self.n_players,
+            "King": n_opp,
+            "Countess": 1,
+            "Princess": 1,
+        }
+
+        start = 0
+        card = None
+        for c in order:
+            end = start + sizes[c]
+            if start <= action_idx < end:
+                card = c
+                break
+            start = end
+        if card is None:
+            raise ValueError(f"action_idx out of range: {action_idx}")
+
+        offset = action_idx - start
+
+        # Creat e the opponent order (consistent with _available_actions)
+        opp_ids = [(player_id + k) % self.n_players for k in range(1, self.n_players)]
+
+        # Decode the action based on the card type
+        if card == "Guard":
+            target_pos = offset // 7    # The order of the opponent to target
+            guess_pos = offset % 7      # The card being guessed
+            target_id = opp_ids[target_pos]
+            guess_table = ["Priest", "Baron", "Handmaid", "Prince", "King", "Countess", "Princess"]
+            guess_card = guess_table[guess_pos]
+            return {"card": "Guard", "target": target_id, "guess": guess_card}
+
+        if card in ("Priest", "Baron", "King"):
+            target_id = opp_ids[offset]
+            return {"card": card, "target": target_id, "guess": None}
+
+        if card == "Prince":
+            target_id = offset
+            return {"card": "Prince", "target": target_id, "guess": None}
+
+        return {"card": card, "target": None, "guess": None}
+
+    # -------------------------- Card Effects --------------------------
+
+    def _eliminate(self, player_id: int, is_public: bool) -> None:
+        """Handle player elimination"""
+        self.Player_lives[player_id] = False
+        if self.verbose:
+            print(f"Player {player_id} is eliminated.")
+
+        # Player eliminated; any information about this player should be cleared.
+        self._update_known_after_discard_loss(player_id)
+        self.Player_sure_known[player_id] = [None] * self.n_players
+
+        if is_public:
+            public_card = self.get_hand_card(player_id)
+            self._reveal_public_card(public_card)
+
+    def _check_target_player(self, target: Optional[int]) -> bool:
+        """Check if the target is valid"""
+        if target is None:
+            if self.verbose:
+                print("Other players are protected.")
+            return False
+        if not self.Player_lives[target]:
+            raise ValueError("We cannot choose players who are eliminated.")
+        if self.Player_protected[target]:
+            raise ValueError("We cannot choose players who are protected.")
+        return True
+
+    def apply_letter_effect(self, player_id: int, act: Dict[str, object]) -> None:
+        """Handle the effect of a played card"""
+        card = act["card"]
+        handlers = {
+            "Guard": self._effect_guard,
+            "Priest": self._effect_priest,
+            "Baron": self._effect_baron,
+            "Handmaid": self._effect_handmaid,
+            "Prince": self._effect_prince,
+            "King": self._effect_king,
+            # "Countess": self._effect_countess,
+            "Princess": self._effect_princess,
+        }
+        if card in handlers:
+            handlers[card](player_id, act)
+
+    def _effect_guard(self, player_id: int, act: Dict[str, object]) -> None:
+        target = act.get("target")
+        guess = act.get("guess")
+
+        # Check if the target is valid
+        if not self._check_target_player(target):
+            return
+        if target == player_id:
+            raise ValueError("Guard cannot target yourself.")
+
+        target_card = self.get_hand_card(target)
+        if target_card is None:
+            raise ValueError("The target player should have one card.")
+
+        if guess == target_card:
+            self._eliminate(player_id=target, is_public=True)
+
+    def _effect_priest(self, player_id: int, act: Dict[str, object]) -> None:
+        target = act.get("target")
+
+        # Check if the target is valid
+        if not self._check_target_player(target=target):
+            return
+        if target == player_id:
+            raise ValueError("Priest cannot target yourself.")
+        
+        self.Player_sure_known[player_id][target] = self.get_hand_card(target)
+
+    def _effect_baron(self, player_id: int, act: Dict[str, object]) -> None:
+        target = act.get("target")
+
+        # Check if the target is valid
+        if not self._check_target_player(target):
+            return
+        if target == player_id:
+            raise ValueError("Baron cannot target yourself.")
+
+        my_card = self.get_hand_card(player_id)
+        his_card = self.get_hand_card(target)
+
+        if my_card is None or his_card is None:
+            raise ValueError("The target player and ourself should have one card.")
+
+        # Player's hand card is larger than the opponent's, the opponent is eliminated
+        if self.letters_score[my_card] > self.letters_score[his_card]:
+            self._eliminate(target, is_public=True)
+        elif self.letters_score[my_card] < self.letters_score[his_card]:
+            self._eliminate(player_id, is_public=True)
+        else:
+            # If the cards are equal, no one is eliminated, but both players know each other's cards
+            self.Player_sure_known[player_id][target], self.Player_sure_known[target][player_id] = my_card, his_card
+
+    def _effect_handmaid(self, player_id: int, act: Dict[str, object]) -> None:
+        if self.verbose:
+            print(f"Player {player_id} is protected.")
+        self.Player_protected[player_id] = True
+
+    def _effect_prince(self, player_id: int, act: Dict[str, object]) -> None:
+        target = act.get("target")
+        
+        # Check if the target is valid
+        if not self._check_target_player(target=target):
+            return
+
+        self.discard_and_draw_letter(target)
+
+    def _effect_king(self, player_id: int, act: Dict[str, object]) -> None:
+        target = act.get("target")
+        if not self._check_target_player(target):
+            return
+        if target == player_id:
+            raise ValueError("King cannot target yourself.")
+
+        my_card = self.get_hand_card(player_id)
+        his_card = self.get_hand_card(target)
+
+        # Exchange the cards in hand between the two players
+        self.Player_hands[player_id] = [his_card, "No"]
+        self.Player_hands[target] = [my_card, "No"]
+
+        # Hidden information: all observers' known information about the two players is swapped.
+        for obs in range(self.n_players):
+            self.Player_sure_known[obs][player_id], self.Player_sure_known[obs][target] = self.Player_sure_known[obs][target], self.Player_sure_known[obs][player_id]
+        self.Player_sure_known[player_id][player_id] = self.Player_sure_known[target][target] = None
+
+        # Hidden information: the two players now know each other's cards
+        self.Player_sure_known[player_id][target] = my_card
+        self.Player_sure_known[target][player_id] = his_card
+
+    def _effect_princess(self, player_id: int, act: Dict[str, object]) -> None:
+        self._eliminate(player_id=player_id, is_public=False)
+
+    # -------------------------- step() --------------------------
+
+    def step(self, action_idx: int) -> Tuple[float, bool, Dict[str, object]]:
+        """
+        Step:
+        - Current player plays a card and its effect is applied
+        - The turn moves to the next player (skipping eliminated players and clearing their state when it's their turn)
+        - The next surviving player enters the turn start state (clearing protection, drawing a card; if the deck is empty, return winners)
+        """
+
+        pid = self.current_player
+        hand = self.Player_hands[pid]
+
+        info = {"round winners": None, "current player": pid, "player's action": None, "next player": None, "all card drawn": None}
+
+        # Print the remaining deck count for debugging
+        if self.verbose:
+            print(f"Deck left: {self.left_letters_count}")
+        if "No" in hand:
+            raise ValueError("Step called before draw. Call start_turn() so player has 2 cards before action.")
+        
+        # decode the action index to get the card and its parameters
+        act = self._decode_action(player_id=pid, action_idx=action_idx)
+        if self.verbose:
+            print(f"Player {pid} plays action idx {action_idx}, decoded as {act}")
+        
+        self.play_letter(pid, act["card"])       # Remove the played card and update Player_played
+        self.apply_letter_effect(pid, act)       # Apply the card's effect (possibly eliminating a player)
+
+        # Check the player's memory pool for debugging
+        if self.verbose:
+            print(f"Turn played card: {self.Player_played}")
+            for i in range(self.n_players):
+                if self.Player_lives[i]:
+                    print(f"Player {i} memory_pool: {self.get_player_memory_pool(i)}")
+                    print(f"Player {i} Player_sure_known: {self.Player_sure_known[i]}")
+        
+        # The turn moves to the next player
+        self.current_player = (self.current_player + 1) % self.n_players
+
+        # If the current player is eliminated, skip their turn and clear their state
+        self._advance_to_next_actor()
+
+        # Record whether the current round ended because the deck was exhausted.
+        round_ended_by_empty_deck = self.left_letters_count == 0
+
+        round_info = self.start_turn(self.current_player)
+
+        if round_info is not None:
+            winners, next_round_first_player = round_info
+            self.current_player = next_round_first_player
+            self.end_round(winners=winners)
+            info["round winners"] = winners
+
+        info["current player"] = pid
+        info["player's action"] = act
+        info["next player"] = self.current_player
+        info["all card drawn"] = round_ended_by_empty_deck
+        
+        return 0.0, self.done, info
+    
+    # -------------------------- get_observation() --------------------------
+    def get_observation(self, player_id: int) -> torch.Tensor:
+
+        if self.Player_lives[player_id] == False:
+            raise ValueError("We should not get loss player's observation")
+
+        obs = torch.zeros(self.observation_space, dtype=torch.float32)
+        p = 0
+
+        # Current card count / Initial card count (continuous/normalized) 1D
+        obs[p] = self.left_letters_count / self.original_letters_count
+        p += 1
+
+        # Player's hand (0/1 vector) 16D
+        hand1 = self.Player_hands[player_id][0]
+        hand2 = self.Player_hands[player_id][1]
+
+        # First card one-hot (8D)
+        if hand1 != "No":
+            idx1 = self.letters_score[hand1] - 1
+            obs[p + idx1] = 1.0
+        else:
+            raise RuntimeError(f"Player hands should have two cards, hand1: {hand1}")
+        p += 8
+
+        # Second card one-hot (8D)
+        if hand2 != "No":
+            idx2 = self.letters_score[hand2] - 1
+            obs[p + idx2] = 1.0
+        else:
+            raise RuntimeError(f"Player hands should have two cards, hand2: {hand2}")
+        p += 8
+
+        # Player's memory pool (continuous/normalized) 8D
+        pool = self.get_player_memory_pool(player_id=player_id)
+        for i, letter_name in enumerate(self.letters_name_order):
+            obs[p + i] = pool[letter_name] / 16.0
+        p += 8
+
+        max_other = max(self.Player_tokens[j] for j in range(self.n_players) if j != player_id)
+        my_tokens = self.Player_tokens[player_id]
+
+        # Current player's distance to victory, the larger the fewer rounds left (continuous/normalized) 1D
+        obs[p] = max(0, my_tokens) / self.tokens_to_win
+        p += 1
+
+        # Player's victory status (0/1 vector) 1D
+        obs[p] = 1.0 if my_tokens >= (self.tokens_to_win - 1) else 0.0
+        p += 1
+
+        # Player's lead / lead amount (continuous/normalized) 1D
+        obs[p] = 0.5 + 0.5 * ((my_tokens - max_other) / self.tokens_to_win)
+        p += 1
+
+        # Whether the player is in overtime (1D)
+        obs[p] = 1.0 if self.overtime else 0.0
+        p += 1
+
+        # Player's known information (0/1 vector) 9 * n dimensions
+        block = len(self.one_hot_letters_with_no)  # 9
+        for i in range(self.n_players):
+            target = (player_id + i) % self.n_players
+            card = self.Player_sure_known[player_id][target]
+            base = p + i * block
+            if card is None:
+                obs[base + 0] = 1.0
+            else:
+                idx = self.letters_score[card]  # 1..8 (0 是 No)
+                obs[base + idx] = 1.0
+        p += block * self.n_players
+
+        # Player's known by others (0/1 vector) n - 1 dimensions
+        k = 0
+        for i in range(1, self.n_players):
+            other = (player_id + i) % self.n_players
+            obs[p + k] = 1.0 if self.Player_sure_known[other][player_id] is not None else 0.0
+            k += 1
+        p += (self.n_players - 1)
+
+        # All players' survival status (0/1 vector) n dimensions
+        for i in range(self.n_players):
+            pid = (player_id + i) % self.n_players
+            obs[p + i] = 1.0 if self.Player_lives[pid] else 0.0
+        p += self.n_players
+
+        # All players' protection status (0/1 vector) n dimensions
+        for i in range(self.n_players):
+            pid = (player_id + i) % self.n_players
+            obs[p + i] = 1.0 if self.Player_protected[pid] else 0.0
+        p += self.n_players
+
+        # All players' previously played cards (0/1 vector) 9 * n dimensions
+        for i in range(self.n_players):
+            pid = (player_id + i) % self.n_players
+            card = self.Player_played[pid]
+            base = p + i * block
+            if card == "No":
+                obs[base + 0] = 1.0
+            else:
+                idx = self.letters_score[card]  # 1..8 (0 是 No)
+                obs[base + idx] = 1.0
+        p += block * self.n_players
+
+        if p != self.observation_space:
+            raise RuntimeError(f"observation_space mismatch: filled={p} expected={self.observation_space}")
+
+        return obs
+
+        # -------------------------- get_central_observation() (CTDE) --------------------------
+        def get_central_observation(self, player_id: int) -> torch.Tensor:
+            """
+            Return privileged state information for an optional centralized critic.
+
+            This CTDE design is not used in the final experiments. Giving the critic
+            access to opponents' actual hands and other hidden state created a large
+            information gap between the actor and critic. In preliminary experiments,
+            the critic's value estimates depended on information unavailable to the
+            actor, which reduced policy-learning performance. Therefore, both networks
+            use player-view observations.
+            """
+        raise NotImplementedError(
+            "The centralized critic observation is retained only as a design note "
+            "and is not used in the reported experiments."
+        )
+
+# Test average steps and time in one match
+if __name__ == "__main__":
+    import time
+    env = LetterEnv(n_players=4, seed=None, verbose=False)
+    print(f"Observation space: {env.observation_space}")
+    print(f"Action space: {env.action_space}")
+    start_time = time.time()
+    number = 30000
+    avg_steps = []
+    for i in range(number):
+        step = 0
+        while not env.done:
+            pid = env.current_player
+            hand = env.Player_hands[pid]
+            obs = env.get_observation(pid)
+            legal = env._available_actions(pid, hand[0], hand[1])
+            action_idx = env._rng.choice(legal)
+            reward, done, infomation = env.step(action_idx)
+            step += 1
+        avg_steps.append(step)
+        if i < number - 1:
+            env.reset()
+    print(f"Averge steps in one match: {round(sum(avg_steps) / len(avg_steps), 3)}")
+    print(f"Cost time: {time.time() - start_time}")
