@@ -66,9 +66,11 @@ Main features:
 - Custom shared-policy / best-response self-play
 - Per-player GAE for multi-player shared-policy rollouts
 
-This project depends on **modified versions of PyTAG and TAG**.
+This project depends on **modified versions of PyTAG and TAG / TabletopGames**.
 
-The modified framework code is maintained separately so that the changes can be compared against the original upstream projects. The corresponding fork/commit references will be linked to the PyTAG project documentation.
+The modified framework code is maintained in separate forks so that the changes can be compared directly against the original upstream projects.
+
+The exact fork branches and tested commits are documented in [`Love_Letter_PyTAG/README.md`](./Love_Letter_PyTAG/README.md).
 
 See the project README for detailed setup and reproducibility instructions.
 
