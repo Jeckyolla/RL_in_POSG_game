@@ -11,6 +11,19 @@ class LetterEnv:
         self.seed = random.randint(0, 114514) if seed is None else seed
         self._rng = random.Random(self.seed)
 
+        # Define the number of tokens needed to win based on the number of players
+        if self.n_players == 2:
+            self.tokens_to_win = 7
+        elif self.n_players == 3:
+            self.tokens_to_win = 5
+        elif self.n_players == 4:
+            self.tokens_to_win = 4
+        else:
+            raise ValueError(f"n_players must be 2, 3 or 4, got {self.n_players}.")
+
+        # 2-player rule: 3 more cards are removed face-up.
+        self.n_face_up_removed = 3 if self.n_players == 2 else 0
+
         # Define the initial deck composition: name -> amount
         self.letters_init: Dict[str, int] = {
             "Guard": 5,
@@ -40,9 +53,11 @@ class LetterEnv:
         # Prepare for Observation
         self.one_hot_letters = [0] * len(self.letters_init)
         self.one_hot_letters_with_no = [0] * (len(self.letters_init) + 1)
-        self.observation_space = 21 * self.n_players + 28
-        self.central_observation_space = self.observation_space + len(self.one_hot_letters) * 2
-        self.original_letters_count = sum(self.letters_init.values()) - self.n_players - 1
+        # Players' observation (22 * n + 28)
+        self.observation_space = 22 * self.n_players + 28
+        # Deck size after setup = total - burn card - face-up removed cards - initial hands
+        self.original_letters_count = (sum(self.letters_init.values()) - 1 - self.n_face_up_removed - self.n_players)
+        # letters' name order
         self.letters_name_order = ["Guard","Priest","Baron","Handmaid","Prince","King","Countess","Princess"]
 
         # Define the action space
@@ -50,16 +65,8 @@ class LetterEnv:
         # - Plus no-effect actions for each card type (8)
         self.action_space = self._compute_action_space()
 
-        # Define the number of tokens needed to win based on the number of players
-        if self.n_players == 2:
-            self.tokens_to_win = 7
-        elif self.n_players == 3:
-            self.tokens_to_win = 5
-        elif self.n_players == 4:
-            self.tokens_to_win = 4
-        else:
-            print("We do not support more than 4 players.")
-            return
+        # Total value of all cards in the deck (= 54), used to normalize discard-pile sums
+        self.total_card_value = sum(self.letters_score[c] * n for c, n in self.letters_init.items())
 
         # Initialize the game state
         self.reset()
@@ -68,6 +75,7 @@ class LetterEnv:
     def reset(self) ->None:
         """Start a new match"""
         self.Player_tokens: List[int] = [0 for _ in range(self.n_players)]
+        # True after two or more players reached tokens_to_win with the same (highest) token count
         self.overtime = False
         self.done = False
         self.game_winner: int = None
@@ -92,12 +100,22 @@ class LetterEnv:
         self.Player_played: List[str] = ["No" for _ in range(self.n_players)]
         self.Player_protected: List[bool] = [False for _ in range(self.n_players)]
 
+        # Sum of the values of the cards in each player's discard pile (used for tie-breaks)
+        self.Player_discard_sum: List[int] = [0 for _ in range(self.n_players)]
+
         # Player known information (private information obtained through Priest/Baron/King, etc.)
         # Player_sure_known[observer][target] = card_name (None if unknown)
         self.Player_sure_known: List[List[Optional[str]]] = [[None] * self.n_players for _ in range(self.n_players)]
 
         # Burn card (this card will be hidden, unless a player discards and the deck is empty)
         self.the_remove_card = self.random_remove_letter()
+
+        # 2-player only: remove 3 more cards face-up (public information)
+        self.face_up_removed: List[str] = []
+        for _ in range(self.n_face_up_removed):
+            card = self.random_remove_letter()
+            self.face_up_removed.append(card)
+            self._reveal_public_card(card)
 
         # Initial stage: Each player draws 1 card (hidden)
         for pid in range(self.n_players):
@@ -109,6 +127,8 @@ class LetterEnv:
         # Verbose output for debugging
         if self.verbose:
             print(f"Started hand: {self.Player_hands}")
+            if self.face_up_removed:
+                print(f"Face-up removed cards: {self.face_up_removed}")
             for i in range(self.n_players):
                 print(f"Player {i} memory_pool: {self.get_player_memory_pool(i)}")
                 print(f"Player {i} played card: {self.Player_played[i]}")
@@ -116,7 +136,15 @@ class LetterEnv:
     # -------------------------- Round / Match --------------------------
 
     def end_round(self, winners: List[int]) -> None:
-        """When the round ends, the winners get tokens, then start the next round or end the game"""
+        """
+        When the round ends, every round winner gets a token, then start the next round or end the game.
+        A round can have several winners (full tie in check_no_card), so several players can reach
+        tokens_to_win at the same time. The match ends only when exactly one player has the highest
+        token count and that count is >= tokens_to_win. If the highest count is shared, the match goes
+        into overtime and continues until one player leads alone.
+        """
+        if len(winners) == 0:
+            raise RuntimeError("A round should have at least one winner.")
 
         for w in winners:
             self.Player_tokens[w] += 1
@@ -124,21 +152,28 @@ class LetterEnv:
         if self.verbose:
             print(f"[ROUND END] winners={winners} tokens={self.Player_tokens} target={self.tokens_to_win}")
 
-        # The only player to reach Tokens_to_win wins the game
-        match_winners = [pid for pid, t in enumerate(self.Player_tokens) if t >= self.tokens_to_win]
-        if len(match_winners) == 1:
-            self.done = True
-            self.game_winner = match_winners[0]
-            if self.verbose:
-                print(f"[MATCH END] winners is Player {match_winners[0]} . tokens={self.Player_tokens}")
-            return
-        elif len(match_winners) >= 2:
+        top = max(self.Player_tokens)
+        leaders = [pid for pid, t in enumerate(self.Player_tokens) if t == top]
+        if top >= self.tokens_to_win:
+            if len(leaders) == 1:
+                self.done = True
+                self.game_winner = leaders[0]
+                if self.verbose:
+                    print(f"[MATCH END] winner is Player {leaders[0]}. tokens={self.Player_tokens}")
+                return
+            # Two or more players share the highest count at/above the target: keep playing
             self.overtime = True
-            for pid in range(self.n_players):
-                self.Player_tokens[pid] -= 1
+            if self.verbose:
+                print(f"[OVERTIME] players {leaders} are tied at {top} tokens.")
 
-        # Start a new round
+        # A round winner starts the next round (current_player was set in step())
         self.reset_round(start_player=self.current_player)
+
+    def _choose_next_starter(self, winners: List[int]) -> int:
+        """The round winner starts the next round; with several winners, pick one at random (seeded)."""
+        if len(winners) == 1:
+            return winners[0]
+        return self._rng.choice(winners)
 
     # -------------------------- Memory Model --------------------------
 
@@ -284,19 +319,15 @@ class LetterEnv:
             if drawn is None and winners is not None:
                 if self.verbose:
                     print(f"Deck is empty. The winners are Players {winners}")
-                if len(winners) == 1:
-                    return winners, winners[0]
-                else:
-                    return winners, player_id
+                # A round winner (not the player who was about to draw) starts the next round
+                return winners, self._choose_next_starter(winners)
         else:
             raise ValueError("Player hand is full before draw. Turn-start draw should have a slot.")
         
         return None
 
     def draw_letter(self, player_id: int) -> Tuple[Optional[str], Optional[List[int]]]:
-        """
-        Draw a letter from the deck and add it to the player's hand (hidden).
-        """
+        """Draw a letter from the deck and add it to the player's hand (hidden)."""
         available = self._available_letters()
 
         # If the deck is empty, return the winners
@@ -341,6 +372,7 @@ class LetterEnv:
         idx = hand.index(card)
         hand[idx] = "No"
         self.Player_played[player_id] = card
+        self.Player_discard_sum[player_id] += self.letters_score[card]
         self._reveal_public_card(card)
         self._update_known_after_play(player_id, card)
 
@@ -358,6 +390,9 @@ class LetterEnv:
         self.Player_hands[player_id][0] = "No"
         self.Player_hands[player_id][1] = "No"
         self._reveal_public_card(discarded)
+
+        # The discarded card goes into this player's discard pile
+        self.Player_discard_sum[player_id] += self.letters_score[discarded]
 
         # If the discarded card is the Princess, the player is eliminated (discard phase is public)
         if discarded == "Princess":
@@ -390,9 +425,20 @@ class LetterEnv:
             score = self.letters_score[card]
             alive_scores.append((pid, score))
 
-        # Find the maximum score among alive players and return the list of winners
+        # Find the maximum score among alive players
         best = max(score for _, score in alive_scores)
         winners = [pid for pid, score in alive_scores if score == best]
+
+        # Tie-break: among tied players, the one with the highest discard-pile sum wins.
+        if len(winners) > 1:
+            best_sum = max(self.Player_discard_sum[pid] for pid in winners)
+            winners = [pid for pid in winners if self.Player_discard_sum[pid] == best_sum]
+            if self.verbose:
+                print(f"Tie on hand value, discard sums: {self.Player_discard_sum} -> winners {winners}")
+
+        # Still tied on both hand value and discard-pile sum: all tied players win the round (original rule).
+        if len(winners) > 1 and self.verbose:
+            print(f"Full tie (hand value {best}, discard sum {self.Player_discard_sum[winners[0]]}) -> all of {winners} win the round")
 
         return winners
 
@@ -676,7 +722,7 @@ class LetterEnv:
         self.Player_sure_known[target][player_id] = his_card
 
     def _effect_princess(self, player_id: int, act: Dict[str, object]) -> None:
-        self._eliminate(player_id=player_id, is_public=False)
+        self._eliminate(player_id=player_id, is_public=True)
 
     # -------------------------- step() --------------------------
 
@@ -782,7 +828,8 @@ class LetterEnv:
         my_tokens = self.Player_tokens[player_id]
 
         # Current player's distance to victory, the larger the fewer rounds left (continuous/normalized) 1D
-        obs[p] = max(0, my_tokens) / self.tokens_to_win
+        # Capped at 1: in overtime the token count can go above tokens_to_win
+        obs[p] = min(my_tokens, self.tokens_to_win) / self.tokens_to_win
         p += 1
 
         # Player's victory status (0/1 vector) 1D
@@ -793,7 +840,7 @@ class LetterEnv:
         obs[p] = 0.5 + 0.5 * ((my_tokens - max_other) / self.tokens_to_win)
         p += 1
 
-        # Whether the player is in overtime (1D)
+        # Whether the match is in overtime (0/1) 1D
         obs[p] = 1.0 if self.overtime else 0.0
         p += 1
 
@@ -842,27 +889,17 @@ class LetterEnv:
                 obs[base + idx] = 1.0
         p += block * self.n_players
 
+        # [FIX 3] All players' discard-pile sums (continuous/normalized) n dimensions
+        # Public information, used for the tie-break when the deck runs out
+        for i in range(self.n_players):
+            pid = (player_id + i) % self.n_players
+            obs[p + i] = self.Player_discard_sum[pid] / self.total_card_value
+        p += self.n_players
+
         if p != self.observation_space:
             raise RuntimeError(f"observation_space mismatch: filled={p} expected={self.observation_space}")
 
         return obs
-
-        # -------------------------- get_central_observation() (CTDE) --------------------------
-        def get_central_observation(self, player_id: int) -> torch.Tensor:
-            """
-            Return privileged state information for an optional centralized critic.
-
-            This CTDE design is not used in the final experiments. Giving the critic
-            access to opponents' actual hands and other hidden state created a large
-            information gap between the actor and critic. In preliminary experiments,
-            the critic's value estimates depended on information unavailable to the
-            actor, which reduced policy-learning performance. Therefore, both networks
-            use player-view observations.
-            """
-        raise NotImplementedError(
-            "The centralized critic observation is retained only as a design note "
-            "and is not used in the reported experiments."
-        )
 
 # Test average steps and time in one match
 if __name__ == "__main__":
