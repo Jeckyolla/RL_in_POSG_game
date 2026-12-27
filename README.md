@@ -20,8 +20,10 @@ Main features:
 - Shared-policy training
 - Best-response training and evaluation
 - Support for multi-player experiments
+- Monte Carlo search with a belief network that predicts the opponent's hand (2 players)
+- Browser game to play against the agent (2 players)
 
-See the project README for implementation and training details.
+See the project README for implementation, training details, and results.
 
 ---
 
@@ -86,6 +88,11 @@ RL_in_POSG_game/
 ├── My_created_Love_Letter/
 │   ├── Letter_env.py
 │   ├── Letter_network.py
+│   ├── Letter_evaluate.py
+│   ├── Letter_pimc.py
+│   ├── Letter_belief.py
+│   ├── Letter_play.py
+│   ├── Letter_play.html
 │   ├── cli.py
 │   ├── README.md
 │   └── requirements.txt
