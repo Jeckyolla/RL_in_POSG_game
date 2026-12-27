@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>情書對戰</title>
+<style>
+  :root {
+    --table: #173a3f; --panel: #1f484e; --line: #35646a; --text: #eef4f1; --soft: #a9c4c2;
+    --card: #fbfaf5; --ink: #22302f; --ink-soft: #5c6b69; --seal: #c8323f; --gold: #f0c25a;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--table); color: var(--text);
+         font: 16px/1.5 "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif; }
+  button, select { font: inherit; }
+  button { min-height: 40px; padding: 6px 16px; border-radius: 6px; border: 1px solid var(--line);
+           background: transparent; color: var(--text); cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--gold); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.main { background: var(--seal); border-color: var(--seal); font-weight: 700; }
+  :focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+  select { min-height: 40px; padding: 4px 8px; border-radius: 6px; background: var(--panel); color: var(--text); border: 1px solid var(--line); }
+
+  .page { max-width: 1180px; margin: 0 auto; padding: 16px; display: grid; gap: 16px 24px;
+          grid-template-columns: minmax(0, 1fr) 300px; }
+  header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
+  h1 { font-size: 22px; margin: 0 auto 0 0; }
+  header label { display: flex; gap: 8px; align-items: center; color: var(--soft); }
+
+  .side { display: grid; grid-template-columns: 1fr; gap: 10px; }
+  .who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+  .who h2 { font-size: 18px; margin: 0; }
+  .tokens { display: flex; gap: 5px; }
+  .tokens i { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); }
+  .tokens i.on { background: var(--seal); border-color: var(--seal); }
+  .note { color: var(--gold); font-size: 14px; }
+  .row { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+  .cards { display: flex; gap: 12px; min-height: 168px; }
+  .pile { flex: 1; min-width: 180px; }
+  .label { color: var(--soft); font-size: 14px; margin-bottom: 4px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { background: var(--card); color: var(--ink); border-radius: 4px; padding: 2px 8px; font-size: 14px; white-space: nowrap; }
+  .chip b { color: var(--seal); margin-right: 4px; }
+
+  .card { width: 122px; height: 168px; padding: 10px; border-radius: 8px; border: 2px solid transparent; background: var(--card);
+          color: var(--ink); text-align: left; display: flex; flex-direction: column; justify-content: flex-start; }
+  .card .num { font-size: 26px; font-weight: 700; line-height: 1; color: var(--seal); }
+  .card .name { font-size: 18px; font-weight: 700; margin: 4px 0 6px; }
+  .card .txt { font-size: 13px; line-height: 1.4; color: var(--ink-soft); }
+  button.card:disabled { opacity: 1; }
+  button.card.can { transition: transform .15s; }
+  button.card.can:hover { transform: translateY(-4px); }
+  button.card.picked { border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold); }
+  .back { background: var(--seal); align-items: center; justify-content: center; }
+  .back::after { content: ""; width: 74px; height: 50px; border: 2px solid #fff9; border-radius: 3px;
+                 background: linear-gradient(to bottom right, transparent 49%, #fff9 49% 51%, transparent 51%) left / 50% 60% no-repeat,
+                             linear-gradient(to bottom left, transparent 49%, #fff9 49% 51%, transparent 51%) right / 50% 60% no-repeat; }
+
+  .middle { background: var(--panel); border-radius: 10px; padding: 14px 16px; display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: center; }
+  .status { flex: 1 1 260px; min-height: 52px; }
+  .status strong { display: block; font-size: 18px; }
+  .status span { color: var(--soft); }
+  .choices { min-height: 96px; }
+  .choices .chips { gap: 8px; margin-top: 4px; }
+  .choices small { color: var(--soft); margin-left: 6px; }
+
+  aside { display: grid; gap: 16px; align-content: start; }
+  aside h2 { font-size: 16px; margin: 0 0 6px; }
+  #log { height: 300px; overflow-y: auto; margin: 0; padding: 10px 12px; list-style: none; background: var(--panel); border-radius: 10px; font-size: 14px; }
+  #log li { padding: 3px 0; }
+  #log .round { color: var(--gold); margin-top: 6px; }
+  #log .ai { color: #ffc9c4; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  td, th { padding: 4px 0; border-bottom: 1px solid var(--line); text-align: left; font-weight: 400; }
+  th { color: var(--soft); }
+  td:last-child, th:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.gone { color: var(--soft); text-decoration: line-through; }
+
+  @media (max-width: 860px) { .page { grid-template-columns: minmax(0, 1fr); } #log { height: 200px; } }
+  @media (prefers-reduced-motion: reduce) { button.card.can { transition: none; } }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <h1>情書對戰</h1>
+    <label>對手
+      <select id="agent">
+        <option value="search">模型＋搜尋（最強）</option>
+        <option value="model_argmax">只用模型</option>
+        <option value="rule">簡單規則</option>
+      </select>
+    </label>
+    <label>先手
+      <select id="first"><option value="you">你</option><option value="ai">AI</option></select>
+    </label>
+    <button id="new">開新比賽</button>
+  </header>
+
+  <main class="side">
+    <section class="side" aria-label="AI">
+      <div class="who"><h2>AI</h2><div class="tokens" id="ai-tokens"></div><span class="note" id="ai-note"></span></div>
+      <div class="row"><div class="cards" id="ai-hand"></div><div class="pile"><div class="label" id="ai-pile-label"></div><div class="chips" id="ai-pile"></div></div></div>
+    </section>
+
+    <section class="middle">
+      <div class="status" aria-live="polite"><strong id="status"></strong><span id="substatus"></span></div>
+      <div><div class="label">牌堆</div><div id="deck"></div></div>
+      <div><div class="label">開局移除</div><div class="chips" id="faceup"></div></div>
+      <button class="main" id="next" hidden></button>
+    </section>
+
+    <section class="side" aria-label="你">
+      <div class="who"><h2>你</h2><div class="tokens" id="you-tokens"></div><span class="note" id="you-note"></span></div>
+      <div class="row"><div class="cards" id="you-hand"></div><div class="pile"><div class="label" id="you-pile-label"></div><div class="chips" id="you-pile"></div></div></div>
+      <div class="choices" id="choices"></div>
+    </section>
+  </main>
+
+  <aside>
+    <section><h2>紀錄</h2><ul id="log"></ul></section>
+    <section><h2>你還沒看到的牌</h2><table><thead><tr><th>牌</th><th>剩餘 / 總數</th></tr></thead><tbody id="unseen"></tbody></table></section>
+  </aside>
+</div>
+
+<script>
+const CARDS = {
+  Guard:    [1, "衛兵", 5, "猜對手的手牌，猜中就讓他出局。不能猜衛兵。"],
+  Priest:   [2, "神父", 2, "查看對手的手牌。"],
+  Baron:    [3, "男爵", 2, "和對手比手牌，點數小的出局。"],
+  Handmaid: [4, "侍女", 2, "到你下次行動前，不會被指定。"],
+  Prince:   [5, "王子", 2, "指定一人棄掉手牌並重抽。"],
+  King:     [6, "國王", 1, "和對手交換手牌。"],
+  Countess: [7, "伯爵夫人", 1, "和國王或王子同在手上時，必須打出。"],
+  Princess: [8, "公主", 1, "打出或被棄掉就出局。"],
+};
+const $ = id => document.getElementById(id);
+let state = null, picked = null, busy = false, epoch = 0;
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function cardFace(name, tag = "div") {
+  const [num, zh, , txt] = CARDS[name], c = el(tag, "card");
+  c.append(el("span", "num", num), el("span", "name", zh), el("span", "txt", txt));
+  return c;
+}
+function chip(name) {
+  const c = el("span", "chip");
+  c.append(el("b", "", CARDS[name][0]), CARDS[name][1]);
+  return c;
+}
+function fillChips(box, cards) {
+  box.replaceChildren(...(cards.length ? cards.map(chip) : [el("span", "label", "無")]));
+}
+
+function render() {
+  const s = state, over = s.turn === "round_over" || s.turn === "match_over", mine = s.turn === "you" && !busy;
+  for (const side of ["you", "ai"]) {
+    const p = s[side], n = s.tokens[side];
+    $(side + "-tokens").replaceChildren(...Array.from({length: Math.max(s.target, n)}, (_, i) => el("i", i < n ? "on" : "")));
+    $(side + "-tokens").title = `${n} 分，先拿 ${s.target} 分獲勝`;
+    $(side + "-pile-label").textContent = `出過的牌（點數總和 ${p.sum}）`;
+    fillChips($(side + "-pile"), p.discards);
+  }
+
+  // The agent's hand: face down unless you know the card or the round is over
+  const ai = s.ai, aiCards = ai.hand || (ai.known ? [ai.known] : []);
+  $("ai-hand").replaceChildren(...(aiCards.length ? aiCards.map(c => cardFace(c)) : over ? [] : [Object.assign(el("div", "card back"), {ariaLabel: "蓋著的牌"})]));
+  $("ai-note").textContent = `${s.tokens.ai} 分` + (!ai.alive ? "，出局" : "") + (ai.protected ? "，受侍女保護" : "") + (ai.known ? "，你知道這張牌" : "");
+  $("you-note").textContent = `${s.tokens.you} 分` + (!s.you.alive ? "，出局" : "") + (s.you.protected ? "，受侍女保護" : "") + (s.you.known ? `，AI 知道你有${CARDS[s.you.known][1]}` : "");
+
+  $("you-hand").replaceChildren(...s.you.hand.map((name, i) => {
+    const c = cardFace(name, "button"), can = mine && s.actions.some(a => a.card === name);
+    c.disabled = !can;
+    c.classList.toggle("can", can);
+    c.classList.toggle("picked", can && picked === i);
+    if (can) { c.setAttribute("aria-pressed", picked === i); c.onclick = () => { picked = picked === i ? null : i; render(); $("you-hand").children[i].focus(); }; }
+    return c;
+  }));
+
+  $("deck").textContent = `${s.deck} 張`;
+  fillChips($("faceup"), s.face_up);
+  $("status").textContent = over ? s.result.title : s.turn === "ai" ? "AI 思考中" : "輪到你了";
+  const last = s.log[s.log.length - 1];
+  $("substatus").textContent = over ? `${s.result.reason}。蓋住的那張是${CARDS[s.result.burn][1]}。` : last.who === "round" ? (s.overtime ? "延長賽，先單獨領先的人獲勝" : `${last.text}開始`) : last.text;
+  $("next").hidden = !over;
+  $("next").disabled = busy;
+  $("next").textContent = s.turn === "match_over" ? "再來一場" : "下一回合";
+
+  renderChoices(mine);
+  $("log").replaceChildren(...s.log.map(l => el("li", l.who, l.text)));
+  $("log").scrollTop = $("log").scrollHeight;
+  if (s.unseen) $("unseen").replaceChildren(...Object.entries(CARDS).map(([name, [num, zh, total]]) => {
+    const tr = el("tr", s.unseen[name] ? "" : "gone");
+    tr.append(el("td", "", `${num} ${zh}`), el("td", "", `${s.unseen[name]} / ${total}`));
+    return tr;
+  }));
+}
+
+function renderChoices(mine) {
+  const box = $("choices");
+  box.replaceChildren();
+  if (!mine) return;
+  if (picked === null) { box.append(el("div", "label", "選一張手牌打出。")); return; }
+  const card = state.you.hand[picked], options = state.actions.filter(a => a.card === card), row = el("div", "chips");
+  box.append(el("div", "label", options[0].guess ? "猜 AI 的手牌是（括號內是你還沒看到的張數）" : card === "Prince" ? "指定誰棄牌重抽" : "確認出牌"), row);
+  for (const a of options) {
+    let text = `打出${CARDS[card][1]}`;
+    if (a.guess) text = `${CARDS[a.guess][0]} ${CARDS[a.guess][1]}（${state.unseen[a.guess] + (state.ai.known === a.guess ? 1 : 0)}）`;
+    else if (card === "Prince") text = a.target === "you" ? "你自己" : "AI";
+    else if (card === "Princess") text = "打出公主（會直接出局）";
+    else if (["Guard", "Priest", "Baron", "King"].includes(card) && !a.target) text += "（AI 受保護，沒有效果）";
+    const b = el("button", a.guess || card === "Prince" ? "" : "main", text);
+    b.onclick = () => send("play", {action: a.id});
+    row.append(b);
+  }
+}
+
+async function send(path, data = {}) {
+  if (busy) return;
+  busy = true;
+  render();
+  try {
+    const res = await fetch("/api/" + path, {method: "POST", headers: {"Content-Type": "application/json"},
+                                             body: JSON.stringify({version: state.version, ...data})});
+    const out = await res.json();
+    accept(res.ok ? out : out.state, res.ok ? "" : out.error);
+  } catch {
+    busy = false;
+    render();
+    lost();
+  }
+}
+function accept(s, error) {
+  state = s; picked = null; busy = false;
+  const mine = ++epoch;
+  render();
+  if (error) $("substatus").textContent = error;
+  // A short pause, so that you can follow the moves
+  if (s.turn === "ai") setTimeout(() => { if (mine === epoch) send("ai"); }, 900);
+}
+function lost() {
+  $("status").textContent = "連不到程式";
+  $("substatus").textContent = "請確認 Letter_play.py 還在執行，再重新整理頁面。";
+}
+
+$("next").onclick = () => state.turn === "match_over" ? newMatch() : send("next");
+$("new").onclick = () => {
+  const running = state && state.turn !== "match_over" && state.log.length > 1;
+  if (!running || confirm("放棄目前的比賽，重新開始嗎？")) newMatch();
+};
+function newMatch() { epoch++; send("new", {agent: $("agent").value, you_first: $("first").value === "you"}); }
+
+fetch("/api/state").then(r => r.json()).then(s => { $("agent").value = s.agent; accept(s, ""); }).catch(lost);
+</script>
+</body>
+</html>

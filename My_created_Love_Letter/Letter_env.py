@@ -510,12 +510,15 @@ class LetterEnv:
 
             if card == "Prince":
                 actions = []
-                for tid in range(self.n_players):
+
+                # Target's order: player_id itself first, then the opponents (relative seats, same as the observation)
+                for k in range(self.n_players):
+                    tid = (player_id + k) % self.n_players
 
                     # If the target is eliminated or protected, skip that target's action segment
                     if not self.Player_lives[tid] or self.Player_protected[tid]:
                         continue
-                    actions.append(start + tid)
+                    actions.append(start + k)
                 res.extend(actions)
                 continue
 
@@ -583,7 +586,7 @@ class LetterEnv:
             return {"card": card, "target": target_id, "guess": None}
 
         if card == "Prince":
-            target_id = offset
+            target_id = (player_id + offset) % self.n_players    # offset 0 = self (consistent with _available_actions)
             return {"card": "Prince", "target": target_id, "guess": None}
 
         return {"card": card, "target": None, "guess": None}
@@ -768,7 +771,8 @@ class LetterEnv:
         self._advance_to_next_actor()
 
         # Record whether the current round ended because the deck was exhausted.
-        round_ended_by_empty_deck = self.left_letters_count == 0
+        # If only one player is left, the round ended by elimination, even if the deck is also empty.
+        round_ended_by_empty_deck = self.left_letters_count == 0 and self.check_only_one_player() is None
 
         round_info = self.start_turn(self.current_player)
 

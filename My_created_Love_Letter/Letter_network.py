@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 import json
 import torch
@@ -99,25 +100,22 @@ def logp_entropy_with_legal(actor: nn.Module, obs_b: torch.Tensor, act_b: torch.
         logp_new: [B] (log prob on legal sub-distribution)
         entropy:  [B] (legal sub-distribution's entropy)
     """
-    B = obs_b.shape[0]
-    logits_b = actor(obs_b)
-    logp_new = torch.empty(B, device=obs_b.device, dtype=torch.float32)
-    entro = torch.empty(B, device=obs_b.device, dtype=torch.float32)
+    logits_b = actor(obs_b)                                           # [B, act_dim]
 
-    for i in range(B):
-        legal_actions = legal_list[i]
-        legal_idx = torch.tensor(legal_actions, dtype=torch.long, device=obs_b.device)
-        legal_logits = logits_b[i].index_select(0, legal_idx)         # [L]
-        dist = torch.distributions.Categorical(logits=legal_logits)
+    # Build the legal-action mask of the whole batch at once (True = legal)
+    mask_np = np.zeros(tuple(logits_b.shape), dtype=bool)
+    rows = np.repeat(np.arange(len(legal_list)), [len(legal) for legal in legal_list])
+    mask_np[rows, np.concatenate(legal_list)] = True
+    legal_mask = torch.as_tensor(mask_np, device=logits_b.device)
 
-        # The act in the batch
-        a = int(act_b[i].item())
+    if not bool(legal_mask.gather(1, act_b.unsqueeze(1)).all()):
+        raise ValueError("The batch contains an action that is not in its legal-action list.")
 
-        # The k order of legal actions
-        k = legal_actions.index(a)
+    # Illegal actions get a huge negative logit -> probability 0, no gradient
+    logp_all = torch.log_softmax(logits_b.masked_fill(~legal_mask, -1e9), dim=-1)
 
-        logp_new[i] = dist.log_prob(torch.tensor(k, device=obs_b.device))
-        entro[i] = dist.entropy()
+    logp_new = logp_all.gather(1, act_b.unsqueeze(1)).squeeze(1)      # [B]
+    entro = -(logp_all.exp() * logp_all).sum(dim=-1)                  # [B]
 
     return logp_new, entro
 
@@ -802,7 +800,7 @@ class PPOTrainer:
                 save_path = f"{target_name}_seed{self.env.seed}_updates{global_updates}.pt"
                 if file_name:
                     save_path = os.path.join(file_name, save_path)
-                self.save(save_path)
+                self.save(save_path, target_updates=update_number + total_updates)
                 print(f"Saved checkpoint at updates {global_updates} (timestamp: {timestamp}) -> {save_path}")
 
             if log_every and (global_updates % log_every == 0):
@@ -854,7 +852,7 @@ class PPOTrainer:
             save_path = f"{target_name}_seed{self.env.seed}_updates{global_updates}.pt"
             if file_name:
                 save_path = os.path.join(file_name, save_path)
-            self.save(save_path)
+            self.save(save_path, target_updates=update_number + total_updates)
             print(f"Saved final checkpoint at updates {global_updates} -> {save_path}")
 
     def train_br(self, train_seat: int, opponent_actor: Actor, total_updates: int = 1000, log_every: int = 10, save_every: int = 20, target_name: str = None, update_number: int = 0, file_name: str = None) -> None:
@@ -869,7 +867,7 @@ class PPOTrainer:
                 save_path = f"{target_name}_seed{self.env.seed}_updates{global_updates}.pt"
                 if file_name:
                     save_path = os.path.join(file_name, save_path)
-                self.save(save_path)
+                self.save(save_path, target_updates=update_number + total_updates)
                 print(f"Saved BR checkpoint for seat {train_seat} at updates {global_updates} (timestamp: {timestamp}) -> {save_path}")
 
             if log_every and (global_updates % log_every == 0):
@@ -913,7 +911,7 @@ class PPOTrainer:
             save_path = f"{target_name}_seed{self.env.seed}_updates{global_updates}.pt"
             if file_name:
                 save_path = os.path.join(file_name, save_path)
-            self.save(save_path)
+            self.save(save_path, target_updates=update_number + total_updates)
             print(f"Saved final BR checkpoint for seat {train_seat} at updates {global_updates} -> {save_path}")
 
     def train_shared(self, rng: np.random.Generator, br_pool: Dict[int, Actor], br_seats: List[int], total_updates: int = 1000, log_every: int = 10, save_every: int = 20, target_name: str = None, update_number: int = 0, file_name: str = None) -> None:
@@ -927,7 +925,7 @@ class PPOTrainer:
                 save_path = f"{target_name}_seed{self.env.seed}_updates{global_updates}.pt"
                 if file_name:
                     save_path = os.path.join(file_name, save_path)
-                self.save(save_path)
+                self.save(save_path, target_updates=update_number + total_updates)
                 print(f"Saved checkpoint at updates {global_updates} (timestamp: {timestamp}) -> {save_path}")
 
             if log_every and (global_updates % log_every == 0):
@@ -974,11 +972,17 @@ class PPOTrainer:
             save_path = f"{target_name}_seed{self.env.seed}_updates{global_updates}.pt"
             if file_name:
                 save_path = os.path.join(file_name, save_path)
-            self.save(save_path)
+            self.save(save_path, target_updates=update_number + total_updates)
             print(f"Saved final checkpoint at updates {global_updates} -> {save_path}")
 
-    def save(self, path: str) -> None:
+    def save(self, path: str, target_updates: Optional[int] = None) -> None:
+        """
+        target_updates: the number of updates this training was planned to reach. A checkpoint whose
+        updates are below it comes from an unfinished training (see load_latest_trainer_or_new).
+        """
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        # Write to a temporary file first, so an interruption never leaves a broken .pt file
+        tmp_path = path + ".tmp"
         torch.save(
             {
                 "actor_state_dict": self.actor.state_dict(),
@@ -986,9 +990,11 @@ class PPOTrainer:
                 "actor_optim_state_dict": self.actor_optim.state_dict(),
                 "critic_optim_state_dict": self.critic_optim.state_dict(),
                 "cfg": vars(self.cfg),
+                "target_updates": target_updates,
             },
-            path,
+            tmp_path,
         )
+        os.replace(tmp_path, path)
 
     def load(self, path: str, strict: bool = True) -> None:
         ckpt = torch.load(path, map_location=self.device)
@@ -1132,42 +1138,70 @@ def run_full_pipeline():
         """Checkpoint/stat prefix of one generation, e.g. shared_2p_gen1."""
         return f"{target_name}_gen{generation}"
 
-    def load_latest_trainer_or_new(folder_path: str, target_name: str,) -> Tuple[Optional[str], int, int, "PPOTrainer"]:
-        """
-        Load the newest checkpoint of target_name: highest generation first, then highest updates
-        within that generation. File format: {target_name}_gen{G}_seed{S}_updates{N}.pt
-        Returns (path, generation, updates, trainer); path is None when nothing was found.
-        """
-        import re
-        actor = Actor(obs_dim, act_dim, hidden=(256, 256))
-        critic = Critic(obs_dim, hidden=(256, 256))
-        trainer = PPOTrainer(env, actor, critic, cfg=cfg, device=args.device)
-        pattern = re.compile(rf"^{re.escape(target_name)}_gen(\d+)_seed.*_updates(\d+)\.pt$")
-        best_file = None
-        best_key = (-1, -1)
-        if not os.path.isdir(folder_path):
-            print(f"Folder not found: {folder_path}")
-            return None, 0, 0, trainer
-        for file_name in os.listdir(folder_path):
-            m = pattern.match(file_name)
-            if not m:
-                continue
-            key = (int(m.group(1)), int(m.group(2)))
-            if key > best_key:
-                best_key = key
-                best_file = file_name
-        if best_file is None:
-            print(f"No matching model found in {folder_path} (expected {target_name}_gen<G>_seed<S>_updates<N>.pt)")
-            return None, 0, 0, trainer
-        path = os.path.join(folder_path, best_file)
-        trainer.load(path)
-        return path, best_key[0], best_key[1], trainer
-    
     def create_new_trainer() -> "PPOTrainer":
         a = Actor(obs_dim, act_dim, hidden=(256, 256))
         c = Critic(obs_dim, hidden=(256, 256))
         t = PPOTrainer(env, a, c, cfg=cfg, device=args.device)
         return t
+
+    def list_checkpoints(folder_path: str, target_name: str) -> List[Tuple[int, int, str]]:
+        """
+        All checkpoints of target_name as (generation, updates, path), newest first.
+        File format: {target_name}_gen{G}_seed{S}_updates{N}.pt
+        """
+        pattern = re.compile(rf"^{re.escape(target_name)}_gen(\d+)_seed.*_updates(\d+)\.pt$")
+        found = []
+        for name in os.listdir(folder_path):
+            m = pattern.match(name)
+            if m:
+                found.append((int(m.group(1)), int(m.group(2)), os.path.join(folder_path, name)))
+        return sorted(found, reverse=True)
+
+    def read_target_updates(path: str, updates: int) -> int:
+        """Planned number of updates of a checkpoint. Files without this record count as finished."""
+        target = torch.load(path, map_location="cpu").get("target_updates")
+        return updates if target is None else int(target)
+
+    def load_latest_trainer_or_new(folder_path: str, target_name: str,) -> Tuple[Optional[str], int, int, "PPOTrainer"]:
+        """
+        Load the newest FINISHED checkpoint of target_name: highest generation first, then highest
+        updates within that generation. Checkpoints of an interrupted training are skipped here;
+        resume_or_new() continues them.
+        Returns (path, generation, updates, trainer); path is None when nothing was found.
+        """
+        trainer = create_new_trainer()
+        for gen, updates, path in list_checkpoints(folder_path, target_name):
+            if updates >= read_target_updates(path, updates):
+                trainer.load(path)
+                return path, gen, updates, trainer
+        print(f"No finished model found in {folder_path} (expected {target_name}_gen<G>_seed<S>_updates<N>.pt)")
+        return None, 0, 0, trainer
+
+    def resume_or_new(folder_path: str, target_name: str, generation: int, total_updates: int) -> Tuple["PPOTrainer", int, int]:
+        """
+        Trainer for a generation that is not finished yet: continue its interrupted training if there
+        is a checkpoint, otherwise start from a fresh network.
+        Returns (trainer, updates already done, updates still to do).
+        """
+        trainer = create_new_trainer()
+        if total_updates <= 0:
+            return trainer, 0, 0
+        for gen, updates, path in list_checkpoints(folder_path, target_name):
+            if gen != generation:
+                continue
+            target = read_target_updates(path, updates)
+            trainer.load(path)
+            print(f"Resuming interrupted training: {path} ({updates}/{target} updates)")
+
+            # Drop the statistics logged after this checkpoint, those updates will be trained again
+            stats_path = os.path.join(folder_path, f"{gen_name(target_name, generation)}_training_stats.json")
+            if os.path.exists(stats_path):
+                with open(stats_path, "r") as f:
+                    data = json.load(f)
+                with open(stats_path, "w") as f:
+                    json.dump([d for d in data if d["updates"] <= updates], f, indent=2)
+            return trainer, updates, target - updates
+        return trainer, 0, total_updates
 
     file_name = f"./{args.n_players}_player_models"
     os.makedirs(file_name, exist_ok=True)
@@ -1178,8 +1212,9 @@ def run_full_pipeline():
     path, shared_gen, current_updates, shared_trainer = load_latest_trainer_or_new(folder_path=file_name, target_name=shared_target,)
     if path is None:
         print("No shared model found, Training shared policy by self play (generation 0).")
-        shared_trainer.train(total_updates=args.updates, log_every=args.log_every, save_every=args.save_every, target_name=gen_name(shared_target, shared_gen), update_number=0, file_name = file_name)
-        current_updates = args.updates
+        shared_trainer, done_updates, left_updates = resume_or_new(file_name, shared_target, shared_gen, args.updates)
+        shared_trainer.train(total_updates=left_updates, log_every=args.log_every, save_every=args.save_every, target_name=gen_name(shared_target, shared_gen), update_number=done_updates, file_name = file_name)
+        current_updates = done_updates + left_updates
     else:
         print("Loaded shared:", path, f"(generation: {shared_gen}, updates: {current_updates})")
 
@@ -1192,8 +1227,9 @@ def run_full_pipeline():
             opponent_actor = shared_trainer.actor
             opponent_actor.eval()
             print(f"Starting training BR for seat {train_seat} (updates: {args.br_updates})")
-            br_trainer.train_br(train_seat=train_seat, opponent_actor=opponent_actor, total_updates=args.br_updates, log_every=args.log_every, save_every=args.save_every, target_name=gen_name(br_target, br_gen), update_number=0, file_name=file_name)
-            br_updates = args.br_updates
+            br_trainer, done_updates, left_updates = resume_or_new(file_name, br_target, br_gen, args.br_updates)
+            br_trainer.train_br(train_seat=train_seat, opponent_actor=opponent_actor, total_updates=left_updates, log_every=args.log_every, save_every=args.save_every, target_name=gen_name(br_target, br_gen), update_number=done_updates, file_name=file_name)
+            br_updates = done_updates + left_updates
         else:
             print(f"Loaded BR for seat {train_seat}: {path} (generation: {br_gen}, updates: {br_updates})")
         current_gen_list.append(br_gen)
@@ -1239,19 +1275,19 @@ def run_full_pipeline():
         # Note: the new BRs trained here are NOT put back into br_trainers. If --shared_training is
         # also given in the same run, the shared stage below still uses the BRs loaded at startup.
         for seat, _ in enumerate(br_trainers):
-            new_br_trainer = create_new_trainer()
             new_br_gen = current_gen_list[seat] + 1
+            new_br_trainer, done_updates, left_updates = resume_or_new(file_name, f"br_seat{seat}", new_br_gen, args.br_updates)
             new_br_target = gen_name(f"br_seat{seat}", new_br_gen)
             print(f"Starting training new BR for seat {seat} (generation: {new_br_gen}, updates: {args.br_updates})")
 
             new_br_trainer.train_br(
                 train_seat=seat,
                 opponent_actor=opponent_actor,
-                total_updates=args.br_updates,
+                total_updates=left_updates,
                 log_every=args.log_every,
                 save_every=args.save_every,
                 target_name=new_br_target,
-                update_number=0,
+                update_number=done_updates,
                 file_name=file_name,
             )
 
@@ -1270,7 +1306,7 @@ def run_full_pipeline():
                 device=shared_trainer.device,
             )
 
-            new_updates_number = args.br_updates
+            new_updates_number = done_updates + left_updates
             print(f"\n=== Gap evaluation after target BR training for seat {seat} (generation: {new_br_gen}, updates: {new_updates_number}) ===")
             print(f"U_win_base:   {stats['U_win_base']:.4f}")
             print(f"U_train_base: {stats['U_train_base']:.4f}")
@@ -1330,8 +1366,8 @@ def run_full_pipeline():
         new_shared_gen = shared_gen + 1
         new_shared_target = gen_name(shared_target, new_shared_gen)
         print(f"Starting shared policy training against BR pool (generation: {new_shared_gen}, updates: {args.updates})")
-        new_shared_trainer = create_new_trainer()
-        new_shared_trainer.train_shared(rng=rng, br_pool=br_pool, br_seats=list(range(env.n_players)), total_updates=args.updates, log_every=args.log_every, save_every=args.save_every, target_name=new_shared_target, update_number=0, file_name=file_name)
+        new_shared_trainer, done_updates, left_updates = resume_or_new(file_name, shared_target, new_shared_gen, args.updates)
+        new_shared_trainer.train_shared(rng=rng, br_pool=br_pool, br_seats=list(range(env.n_players)), total_updates=left_updates, log_every=args.log_every, save_every=args.save_every, target_name=new_shared_target, update_number=done_updates, file_name=file_name)
 
         fair_gap = 0.0
 
@@ -1380,7 +1416,7 @@ def run_full_pipeline():
             delta = state_new["gap_win"] - state_old["gap_win"]
             fair_gap = max(delta, fair_gap)
         
-        new_updates_number = args.updates
+        new_updates_number = done_updates + left_updates
         cnt = 0
         while fair_gap > 0.04 and cnt < 3:
             cnt += 1
