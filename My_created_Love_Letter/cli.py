@@ -17,8 +17,6 @@ def _build_argparser() -> argparse.ArgumentParser:
     p.add_argument("--gap", action="store_true", help="Evaluate the gap between shared and best-response policies.",)
     p.add_argument("--br_training", action="store_true", help="Train the best response policy.")
     p.add_argument("--shared_training", action="store_true", help="Train the shared policy.")
-    p.add_argument("--smoke", action="store_true", help="Run a very small quick test.")
-    p.add_argument("--save", type=str, default="", help="Optional checkpoint path to save after training.")
     return p
 
 def parse_args(argv=None):

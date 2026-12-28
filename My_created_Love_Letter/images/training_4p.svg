@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 320" width="680" height="320" role="img" aria-label="4-player win rate against rule players rises from 28.2% at 250 updates to 34.7% at 2000 updates" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<rect width="680" height="320" rx="8" fill="#ffffff"/>
+<text x="24.0" y="32.0" font-size="16" fill="#191919" text-anchor="start" font-weight="600">4-player policy during training</text>
+<text x="24.0" y="52.0" font-size="12.5" fill="#666666" text-anchor="start" font-weight="400">Match win rate vs rule-based players, most likely action; 10,000 matches per point</text>
+<line x1="60.0" y1="262.0" x2="656.0" y2="262.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="52.0" y="266.0" font-size="12" fill="#666666" text-anchor="end" font-weight="400">20%</text>
+<text x="52.0" y="220.5" font-size="12" fill="#666666" text-anchor="end" font-weight="400">25%</text>
+<line x1="60.0" y1="171.0" x2="656.0" y2="171.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="52.0" y="175.0" font-size="12" fill="#666666" text-anchor="end" font-weight="400">30%</text>
+<line x1="60.0" y1="125.5" x2="656.0" y2="125.5" stroke="#e6e6e6" stroke-width="1"/>
+<text x="52.0" y="129.5" font-size="12" fill="#666666" text-anchor="end" font-weight="400">35%</text>
+<line x1="60.0" y1="80.0" x2="656.0" y2="80.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="52.0" y="84.0" font-size="12" fill="#666666" text-anchor="end" font-weight="400">40%</text>
+<line x1="60.0" y1="216.5" x2="656.0" y2="216.5" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="656.0" y="232.5" font-size="12" fill="#666666" text-anchor="end" font-weight="400">equal strength 25%</text>
+<text x="60.0" y="282.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0</text>
+<text x="195.0" y="282.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">500</text>
+<text x="330.0" y="282.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">1,000</text>
+<text x="465.0" y="282.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">1,500</text>
+<text x="600.0" y="282.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">2,000</text>
+<text x="330.0" y="304.0" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">PPO updates (about 4,000 decisions each)</text>
+<path d="M127.5,187.4L195.0,184.7L262.5,173.7L330.0,158.3L397.5,140.1L465.0,148.2L532.5,135.5L600.0,128.2" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="127.5" cy="187.4" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"/>
+<circle cx="195.0" cy="184.7" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"/>
+<circle cx="262.5" cy="173.7" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"/>
+<circle cx="330.0" cy="158.3" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"/>
+<circle cx="397.5" cy="140.1" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"/>
+<circle cx="465.0" cy="148.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"/>
+<circle cx="532.5" cy="135.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"/>
+<circle cx="600.0" cy="128.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2" paint-order="stroke"/>
+<text x="610.0" y="132.2" font-size="12" fill="#191919" text-anchor="start" font-weight="600">34.7%</text>
+<text x="127.5" y="175.4" font-size="12" fill="#191919" text-anchor="middle" font-weight="600">28.2%</text>
+</svg>

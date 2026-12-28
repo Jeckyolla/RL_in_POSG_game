@@ -977,28 +977,3 @@ class LetterEnv:
             raise RuntimeError(f"observation_space mismatch: filled={p} expected={self.observation_space}")
 
         return obs
-
-# Test average steps and time in one match
-if __name__ == "__main__":
-    import time
-    env = LetterEnv(n_players=4, seed=None, verbose=False)
-    print(f"Observation space: {env.observation_space}")
-    print(f"Action space: {env.action_space}")
-    start_time = time.time()
-    number = 30000
-    avg_steps = []
-    for i in range(number):
-        step = 0
-        while not env.done:
-            pid = env.current_player
-            hand = env.Player_hands[pid]
-            obs = env.get_observation(pid)
-            legal = env._available_actions(pid, hand[0], hand[1])
-            action_idx = env._rng.choice(legal)
-            reward, done, infomation = env.step(action_idx)
-            step += 1
-        avg_steps.append(step)
-        if i < number - 1:
-            env.reset()
-    print(f"Averge steps in one match: {round(sum(avg_steps) / len(avg_steps), 3)}")
-    print(f"Cost time: {time.time() - start_time}")

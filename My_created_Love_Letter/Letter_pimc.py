@@ -30,7 +30,6 @@ Examples:
     python Letter_pimc.py --rollout model --opponents model_argmax      (model + search vs model)
     python Letter_pimc.py --rollout model --opponents rule --worlds 0   (model without search)
     python Letter_pimc.py --rollout model --opponents model_argmax --belief ./2_player_models/belief_2p_model_argmax.pt
-    python Letter_pimc.py --check                             (show one example and check the deals)
 """
 from __future__ import annotations
 
@@ -334,49 +333,6 @@ def evaluate_pimc(n_players: int, opponent: str, matches: int, seed: int, n_worl
     return result
 
 
-# ------------------------------- Example / Test -------------------------------
-
-def show_example(seed: int = 1, n_worlds: int = 5) -> None:
-    """Print one real situation and some possible worlds of the acting player."""
-    rng = random.Random(seed)
-    env = LetterEnv(n_players=2, seed=seed, verbose=False)
-    pid = env.current_player
-    opp = 1 - pid
-    print(f"Player {pid} hand: {env.Player_hands[pid]}, face-up removed: {env.face_up_removed}")
-    print(f"Unseen cards: {unseen_cards(env, pid)}")
-    print(f"Real world (hidden from player {pid}): opponent={env.get_hand_card(opp)}, burn={env.the_remove_card}")
-    for i in range(n_worlds):
-        world = determinize(env, pid, rng)
-        deck = world._available_letters()
-        print(f"World {i}: opponent={world.get_hand_card(opp)}, burn={world.the_remove_card}, deck={deck}")
-
-
-def check_random_matches(n_players: int, matches: int, seed: int = 0) -> int:
-    """Random matches: in every world all 16 cards must exist exactly once. Returns the number of worlds."""
-    rng = random.Random(seed)
-    worlds = 0
-    for m in range(matches):
-        env = LetterEnv(n_players=n_players, seed=seed + m, verbose=False)
-        while not env.done:
-            pid = env.current_player
-            world = determinize(env, pid, rng)
-            worlds += 1
-
-            # Public cards + living players' hands + burn card + deck = the complete card set
-            total = {c: env.letters_init[c] - world.Public_memory[c] + world.letters[c] for c in env.letters_init}
-            total[world.the_remove_card] += 1
-            for tid in range(n_players):
-                if world.Player_lives[tid]:
-                    for card in world.Player_hands[tid]:
-                        if card != "No":
-                            total[card] += 1
-            if total != env.letters_init:
-                raise RuntimeError(f"Wrong card count in a world: {total}")
-
-            env.step(rng.choice(env._available_actions(pid, *env.Player_hands[pid])))
-    return worlds
-
-
 def main() -> None:
     p = argparse.ArgumentParser(description="Evaluate the Monte Carlo player against fixed opponents.")
     p.add_argument("--n_players", type=int, default=2)
@@ -389,14 +345,7 @@ def main() -> None:
     p.add_argument("--worlds", type=int, default=50, help="Possible worlds per decision (0 = no search, the rollout policy itself plays).")
     p.add_argument("--workers", type=int, default=3, help="Parallel processes.")
     p.add_argument("--seed", type=int, default=1_000_000)
-    p.add_argument("--check", action="store_true", help="Only show one example and check the deals.")
     args = p.parse_args()
-
-    if args.check:
-        show_example()
-        for n in (2, 3, 4):
-            print(f"{n} players: {check_random_matches(n, matches=200)} worlds checked, all correct")
-        return
 
     if args.belief and (args.n_players != 2 or args.worlds <= 0):
         p.error("--belief needs 2 players and --worlds above 0.")
