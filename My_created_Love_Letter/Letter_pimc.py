@@ -80,6 +80,7 @@ def clone_env(env: LetterEnv, rng: random.Random) -> LetterEnv:
     new.Player_protected = env.Player_protected.copy()
     new.Player_discard_sum = env.Player_discard_sum.copy()
     new.Player_sure_known = [known.copy() for known in env.Player_sure_known]
+    new.Player_ruled_out = [cards.copy() for cards in env.Player_ruled_out]
     return new
 
 
@@ -190,8 +191,7 @@ def model_choose(actor: Actor, envs: List[LetterEnv], rngs: List[random.Random],
     logits = actor(obs)
     mask = torch.zeros_like(logits, dtype=torch.bool)
     for i, env in enumerate(envs):
-        pid = env.current_player
-        mask[i, env._available_actions(pid, *env.Player_hands[pid])] = True
+        mask[i, env.agent_actions(env.current_player)] = True
     logits = logits.masked_fill(~mask, float("-inf"))
     if deterministic:
         return logits.argmax(dim=-1).tolist()
@@ -278,7 +278,7 @@ def get_policy(name: str, model_path: str, n_players: int) -> FixedPolicy:
 
 def make_pimc_policy(n_worlds: int, rollout: str = "rule", model_path: str = "", belief_path: str = "") -> FixedPolicy:
     """
-    Policy that takes the action with the best average result (ties are broken at random).
+    Policy that takes the action with the best average result (ties are decided by the rollout policy).
     rollout: the name of the policy that plays the simulations.
     belief_path: belief network that deals the opponent's hand (empty = uniform deal).
     """
@@ -292,7 +292,17 @@ def make_pimc_policy(n_worlds: int, rollout: str = "rule", model_path: str = "",
         else:
             values = pimc_action_values(env, pid, legal, rng, n_worlds, FIXED_POLICIES[rollout], belief)
         best = max(values)
-        return rng.choice([a for a, v in zip(legal, values) if v > best - 1e-9])
+        tied = [a for a, v in zip(legal, values) if v > best - 1e-9]
+        if len(tied) == 1:
+            return tied[0]
+
+        # Let the rollout policy decide between equal actions. When every simulation is lost, all
+        # actions have the value 0, and a random choice could give up at once by playing the Princess.
+        if rollout in MODEL_POLICIES:
+            with torch.inference_mode():
+                logits = actor(env.get_observation(pid))[tied]
+            return tied[int(logits.argmax())]
+        return FIXED_POLICIES[rollout](env, pid, tied, rng)
 
     return _policy
 

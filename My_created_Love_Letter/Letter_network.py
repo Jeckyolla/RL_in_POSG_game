@@ -62,11 +62,8 @@ def select_action(env: LetterEnv, observation: torch.Tensor, player_id: int, act
         logp: float (log prob on legal sub-distribution)
         legal_actions: List[int] (must store, PPO update needs to recompute logp_new)
     """
-    # Get the player's hand cards
-    card1, card2 = env.Player_hands[player_id]
-
-    # Get the legal actions
-    legal_actions = env._available_actions(player_id=player_id, card1=card1, card2=card2)
+    # Get the legal actions (with 3-4 players without the Guard guesses that cannot be right)
+    legal_actions = env.agent_actions(player_id)
     if len(legal_actions) == 0:
         raise RuntimeError("No legal actions. Check _available_actions()")
 

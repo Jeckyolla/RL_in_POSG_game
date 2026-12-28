@@ -157,7 +157,7 @@ def evaluate(n_players: int, player, opponent: FixedPolicy, matches: int, seed: 
             elif isinstance(player, torch.nn.Module):
                 waiting.append(i)
                 obs.append(env.get_observation(pid))
-                legal_lists.append(legal)
+                legal_lists.append(env.agent_actions(pid))      # Same choice as in the training
             else:
                 moves.append((i, player(env, pid, legal, rng)))
         if waiting:

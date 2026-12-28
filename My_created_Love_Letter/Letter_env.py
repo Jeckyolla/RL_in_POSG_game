@@ -53,8 +53,10 @@ class LetterEnv:
         # Prepare for Observation
         self.one_hot_letters = [0] * len(self.letters_init)
         self.one_hot_letters_with_no = [0] * (len(self.letters_init) + 1)
-        # Players' observation (22 * n + 28)
-        self.observation_space = 22 * self.n_players + 28
+        # Players' observation (22 * n + 28), with 3-4 players also the ruled-out cards (8 * n).
+        # With 2 players they are left out, so that the existing 2-player models still fit.
+        self.observe_ruled_out = self.n_players > 2
+        self.observation_space = 22 * self.n_players + 28 + (8 * self.n_players if self.observe_ruled_out else 0)
         # Deck size after setup = total - burn card - face-up removed cards - initial hands
         self.original_letters_count = (sum(self.letters_init.values()) - 1 - self.n_face_up_removed - self.n_players)
         # letters' name order
@@ -106,6 +108,11 @@ class LetterEnv:
         # Player known information (private information obtained through Priest/Baron/King, etc.)
         # Player_sure_known[observer][target] = card_name (None if unknown)
         self.Player_sure_known: List[List[Optional[str]]] = [[None] * self.n_players for _ in range(self.n_players)]
+
+        # Cards that a player's hand cannot be, public information from Baron results, wrong Guard guesses
+        # and playing the Prince or the King (then the other card is not the Countess)
+        # Player_ruled_out[target][card score - 1] = True if everybody can tell that target does not hold the card
+        self.Player_ruled_out: List[List[bool]] = [[False] * len(self.letters_init) for _ in range(self.n_players)]
 
         # Burn card (this card will be hidden, unless a player discards and the deck is empty)
         self.the_remove_card = self.random_remove_letter()
@@ -218,6 +225,12 @@ class LetterEnv:
         """
         for obs in range(self.n_players):
             self.Player_sure_known[obs][target_id] = None
+        self.Player_ruled_out[target_id] = [False] * len(self.letters_init)
+
+    def _rule_out(self, target_id: int, scores: List[int]) -> None:
+        """Everybody can tell that the target player's hand is none of the cards with these scores."""
+        for score in scores:
+            self.Player_ruled_out[target_id][score - 1] = True
 
     def _update_known_after_play(self, target_id: int, played_card: str) -> None:
         """
@@ -230,6 +243,15 @@ class LetterEnv:
         for obs in range(self.n_players):
             if self.Player_sure_known[obs][target_id] == played_card:
                 self.Player_sure_known[obs][target_id] = None
+
+        # A ruled-out card can only be played right after drawing it, so the old hand card is still there.
+        # Any other card may have been the old hand card, then nothing is known about the remaining one.
+        if not self.Player_ruled_out[target_id][self.letters_score[played_card] - 1]:
+            self.Player_ruled_out[target_id] = [False] * len(self.letters_init)
+
+        # With the Countess in hand, the Countess must be played instead of the Prince or the King
+        if played_card in ("Prince", "King"):
+            self._rule_out(target_id, [self.letters_score["Countess"]])
 
     def _reveal_public_card(self, card: Optional[str]) -> None:
         """The card information has become public information -> remove it from the public card pool."""
@@ -526,6 +548,38 @@ class LetterEnv:
 
         return res
 
+    def agent_actions(self, player_id: int) -> List[int]:
+        """
+        The legal actions without the Guard guesses that player_id can tell are wrong. This is a help
+        for the model, not a rule of the game: people and the fixed players use _available_actions().
+        Only for 3-4 players, so that the existing 2-player models and results stay the same.
+
+        It uses only what player_id may know: the own hand, the public cards, the cards seen through
+        Priest/Baron/King and the ruled-out cards. A target for whom every guess is wrong (e.g. known to
+        hold a Guard) is left out as well. Only if no target has a possible guess, all guesses stay: the
+        Guard can then still be played without effect, otherwise the player could be forced to play the
+        Princess.
+        """
+        legal = self._available_actions(player_id, *self.Player_hands[player_id])
+        if self.n_players == 2 or "Guard" not in self.Player_hands[player_id]:
+            return legal
+
+        n_guard = 7 * (self.n_players - 1)      # The Guard actions come first, 7 guesses per opponent
+        pool = self.get_player_memory_pool(player_id)
+        guesses = [a for a in legal if a < n_guard]
+        possible: List[int] = []
+        for a in guesses:
+            target = (player_id + 1 + a // 7) % self.n_players
+            card = self.letters_name_order[a % 7 + 1]       # Guess order = card order without the Guard
+            known = self.Player_sure_known[player_id][target]
+            if known is not None:
+                ok = card == known
+            else:
+                ok = pool[card] > 0 and not self.Player_ruled_out[target][self.letters_score[card] - 1]
+            if ok:
+                possible.append(a)
+        return (possible or guesses) + [a for a in legal if a >= n_guard]
+
     def _encode_no_effect(self, card: str) -> int:
         """Map no-effect action indices"""
         base_total = self.action_space - len(self.letters_score)
@@ -651,6 +705,8 @@ class LetterEnv:
 
         if guess == target_card:
             self._eliminate(player_id=target, is_public=True)
+        else:
+            self._rule_out(target, [self.letters_score[guess]])
 
     def _effect_priest(self, player_id: int, act: Dict[str, object]) -> None:
         target = act.get("target")
@@ -681,11 +737,18 @@ class LetterEnv:
         # Player's hand card is larger than the opponent's, the opponent is eliminated
         if self.letters_score[my_card] > self.letters_score[his_card]:
             self._eliminate(target, is_public=True)
+            self._rule_out(player_id, list(range(1, self.letters_score[his_card] + 1)))    # The winner's card is higher
         elif self.letters_score[my_card] < self.letters_score[his_card]:
             self._eliminate(player_id, is_public=True)
+            self._rule_out(target, list(range(1, self.letters_score[my_card] + 1)))
         else:
             # If the cards are equal, no one is eliminated, but both players know each other's cards
             self.Player_sure_known[player_id][target], self.Player_sure_known[target][player_id] = my_card, his_card
+
+            # Everybody else can tell that it is a pair, so at least two copies must not have been revealed yet
+            no_pair = [self.letters_score[c] for c, count in self.Public_memory.items() if count < 2]
+            for pid in (player_id, target):
+                self._rule_out(pid, no_pair)
 
     def _effect_handmaid(self, player_id: int, act: Dict[str, object]) -> None:
         if self.verbose:
@@ -719,6 +782,9 @@ class LetterEnv:
         for obs in range(self.n_players):
             self.Player_sure_known[obs][player_id], self.Player_sure_known[obs][target] = self.Player_sure_known[obs][target], self.Player_sure_known[obs][player_id]
         self.Player_sure_known[player_id][player_id] = self.Player_sure_known[target][target] = None
+
+        # Public information about the two hands moves with the cards
+        self.Player_ruled_out[player_id], self.Player_ruled_out[target] = self.Player_ruled_out[target], self.Player_ruled_out[player_id]
 
         # Hidden information: the two players now know each other's cards
         self.Player_sure_known[player_id][target] = my_card
@@ -899,6 +965,13 @@ class LetterEnv:
             pid = (player_id + i) % self.n_players
             obs[p + i] = self.Player_discard_sum[pid] / self.total_card_value
         p += self.n_players
+
+        # 3-4 players: cards that each player's hand cannot be (0/1 vector) 8 * n dimensions
+        if self.observe_ruled_out:
+            for i in range(self.n_players):
+                for ruled_out in self.Player_ruled_out[(player_id + i) % self.n_players]:
+                    obs[p] = 1.0 if ruled_out else 0.0
+                    p += 1
 
         if p != self.observation_space:
             raise RuntimeError(f"observation_space mismatch: filled={p} expected={self.observation_space}")

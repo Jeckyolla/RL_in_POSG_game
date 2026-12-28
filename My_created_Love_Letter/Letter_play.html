@@ -57,12 +57,23 @@
                  background: linear-gradient(to bottom right, transparent 49%, #fff9 49% 51%, transparent 51%) left / 50% 60% no-repeat,
                              linear-gradient(to bottom left, transparent 49%, #fff9 49% 51%, transparent 51%) right / 50% 60% no-repeat; }
 
+  .players { display: grid; gap: 16px 20px; }
+  .players > section { align-content: start; min-width: 0; }
+  .out { opacity: .6; }
+  .many .cards, .many .card { min-height: 0; }
+  .many .card { width: 84px; height: 104px; padding: 8px; }
+  .many .card .txt { display: none; }
+  .many .card .name { font-size: 16px; }
+  .many .row { gap: 12px; flex-wrap: nowrap; }
+  .many .pile { min-width: 0; }
+  .now h2 { color: var(--gold); }
+
   .middle { background: var(--panel); border-radius: 10px; padding: 14px 16px; display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: center; }
   .status { flex: 1 1 260px; min-height: 52px; }
   .status strong { display: block; font-size: 18px; }
   .status span { color: var(--soft); }
   .choices { min-height: 96px; }
-  .choices .chips { gap: 8px; margin-top: 4px; }
+  .choices .chips { gap: 8px; margin: 4px 0 10px; }
   .choices small { color: var(--soft); margin-left: 6px; }
 
   aside { display: grid; gap: 16px; align-content: start; }
@@ -85,6 +96,9 @@
 <div class="page">
   <header>
     <h1>情書對戰</h1>
+    <label>人數
+      <select id="count"><option>2</option><option>3</option><option>4</option></select>
+    </label>
     <label>對手
       <select id="agent">
         <option value="search">模型＋搜尋（最強）</option>
@@ -99,10 +113,7 @@
   </header>
 
   <main class="side">
-    <section class="side" aria-label="AI">
-      <div class="who"><h2>AI</h2><div class="tokens" id="ai-tokens"></div><span class="note" id="ai-note"></span></div>
-      <div class="row"><div class="cards" id="ai-hand"></div><div class="pile"><div class="label" id="ai-pile-label"></div><div class="chips" id="ai-pile"></div></div></div>
-    </section>
+    <div class="players" id="opponents"></div>
 
     <section class="middle">
       <div class="status" aria-live="polite"><strong id="status"></strong><span id="substatus"></span></div>
@@ -111,11 +122,8 @@
       <button class="main" id="next" hidden></button>
     </section>
 
-    <section class="side" aria-label="你">
-      <div class="who"><h2>你</h2><div class="tokens" id="you-tokens"></div><span class="note" id="you-note"></span></div>
-      <div class="row"><div class="cards" id="you-hand"></div><div class="pile"><div class="label" id="you-pile-label"></div><div class="chips" id="you-pile"></div></div></div>
-      <div class="choices" id="choices"></div>
-    </section>
+    <div id="you"></div>
+    <div class="choices" id="choices"></div>
   </main>
 
   <aside>
@@ -158,34 +166,51 @@ function fillChips(box, cards) {
   box.replaceChildren(...(cards.length ? cards.map(chip) : [el("span", "label", "無")]));
 }
 
+function seat(p, index, cards) {
+  const box = el("section", "side"), who = el("div", "who"), tokens = el("div", "tokens"), row = el("div", "row");
+  const hand = el("div", "cards"), pile = el("div", "pile"), chips = el("div", "chips"), notes = [`${p.tokens} 分`];
+  box.setAttribute("aria-label", p.name);
+  box.classList.toggle("now", state.current === index);
+  box.classList.toggle("out", !p.alive);
+  tokens.append(...Array.from({length: Math.max(state.target, p.tokens)}, (_, i) => el("i", i < p.tokens ? "on" : "")));
+  tokens.title = `${p.tokens} 分，先拿 ${state.target} 分獲勝`;
+  if (!p.alive) notes.push("出局");
+  if (p.protected) notes.push("受侍女保護");
+  if (p.known) notes.push("你知道這張牌");
+  if (p.known_by.length) notes.push(`${p.known_by.join("、")}知道你有${CARDS[p.known_card][1]}`);
+  who.append(el("h2", "", p.name), tokens, el("span", "note", notes.join("，")));
+  hand.append(...cards);
+  fillChips(chips, p.discards);
+  pile.append(el("div", "label", `出過的牌（點數總和 ${p.sum}）`), chips);
+  row.append(hand, pile);
+  box.append(who, row);
+  return box;
+}
+
 function render() {
   const s = state, over = s.turn === "round_over" || s.turn === "match_over", mine = s.turn === "you" && !busy;
-  for (const side of ["you", "ai"]) {
-    const p = s[side], n = s.tokens[side];
-    $(side + "-tokens").replaceChildren(...Array.from({length: Math.max(s.target, n)}, (_, i) => el("i", i < n ? "on" : "")));
-    $(side + "-tokens").title = `${n} 分，先拿 ${s.target} 分獲勝`;
-    $(side + "-pile-label").textContent = `出過的牌（點數總和 ${p.sum}）`;
-    fillChips($(side + "-pile"), p.discards);
-  }
+  const you = s.players[0], many = s.players.length > 2;
 
-  // The agent's hand: face down unless you know the card or the round is over
-  const ai = s.ai, aiCards = ai.hand || (ai.known ? [ai.known] : []);
-  $("ai-hand").replaceChildren(...(aiCards.length ? aiCards.map(c => cardFace(c)) : over ? [] : [Object.assign(el("div", "card back"), {ariaLabel: "蓋著的牌"})]));
-  $("ai-note").textContent = `${s.tokens.ai} 分` + (!ai.alive ? "，出局" : "") + (ai.protected ? "，受侍女保護" : "") + (ai.known ? "，你知道這張牌" : "");
-  $("you-note").textContent = `${s.tokens.you} 分` + (!s.you.alive ? "，出局" : "") + (s.you.protected ? "，受侍女保護" : "") + (s.you.known ? `，AI 知道你有${CARDS[s.you.known][1]}` : "");
+  // The agents' hands: face down unless you know the card, the player is out or the round is over
+  $("opponents").classList.toggle("many", many);
+  $("opponents").style.gridTemplateColumns = many ? "repeat(auto-fit, minmax(230px, 1fr))" : "minmax(0, 1fr)";
+  $("opponents").replaceChildren(...s.players.slice(1).map((p, i) => {
+    const cards = p.hand || (p.known ? [p.known] : null);
+    return seat(p, i + 1, cards ? cards.map(c => cardFace(c)) : [Object.assign(el("div", "card back"), {ariaLabel: "蓋著的牌"})]);
+  }));
 
-  $("you-hand").replaceChildren(...s.you.hand.map((name, i) => {
+  $("you").replaceChildren(seat(you, 0, you.hand.map((name, i) => {
     const c = cardFace(name, "button"), can = mine && s.actions.some(a => a.card === name);
     c.disabled = !can;
     c.classList.toggle("can", can);
     c.classList.toggle("picked", can && picked === i);
-    if (can) { c.setAttribute("aria-pressed", picked === i); c.onclick = () => { picked = picked === i ? null : i; render(); $("you-hand").children[i].focus(); }; }
+    if (can) { c.setAttribute("aria-pressed", picked === i); c.onclick = () => { picked = picked === i ? null : i; render(); $("you").querySelectorAll(".card")[i].focus(); }; }
     return c;
-  }));
+  })));
 
   $("deck").textContent = `${s.deck} 張`;
   fillChips($("faceup"), s.face_up);
-  $("status").textContent = over ? s.result.title : s.turn === "ai" ? "AI 思考中" : "輪到你了";
+  $("status").textContent = over ? s.result.title : s.turn === "ai" ? `${s.players[s.current].name}思考中` + (you.alive ? "" : "（你已出局，觀戰中）") : "輪到你了";
   const last = s.log[s.log.length - 1];
   $("substatus").textContent = over ? `${s.result.reason}。蓋住的那張是${CARDS[s.result.burn][1]}。` : last.who === "round" ? (s.overtime ? "延長賽，先單獨領先的人獲勝" : `${last.text}開始`) : last.text;
   $("next").hidden = !over;
@@ -207,17 +232,31 @@ function renderChoices(mine) {
   box.replaceChildren();
   if (!mine) return;
   if (picked === null) { box.append(el("div", "label", "選一張手牌打出。")); return; }
-  const card = state.you.hand[picked], options = state.actions.filter(a => a.card === card), row = el("div", "chips");
-  box.append(el("div", "label", options[0].guess ? "猜 AI 的手牌是（括號內是你還沒看到的張數）" : card === "Prince" ? "指定誰棄牌重抽" : "確認出牌"), row);
-  for (const a of options) {
-    let text = `打出${CARDS[card][1]}`;
-    if (a.guess) text = `${CARDS[a.guess][0]} ${CARDS[a.guess][1]}（${state.unseen[a.guess] + (state.ai.known === a.guess ? 1 : 0)}）`;
-    else if (card === "Prince") text = a.target === "you" ? "你自己" : "AI";
-    else if (card === "Princess") text = "打出公主（會直接出局）";
-    else if (["Guard", "Priest", "Baron", "King"].includes(card) && !a.target) text += "（AI 受保護，沒有效果）";
-    const b = el("button", a.guess || card === "Prince" ? "" : "main", text);
+  const card = state.players[0].hand[picked], options = state.actions.filter(a => a.card === card), many = state.players.length > 2;
+  const button = (a, text, main) => {
+    const b = el("button", main ? "main" : "", text);
     b.onclick = () => send("play", {action: a.id});
-    row.append(b);
+    return b;
+  };
+  const group = (label, buttons) => {
+    const row = el("div", "chips");
+    row.append(...buttons);
+    box.append(el("div", "label", label), row);
+  };
+  if (options[0].guess) {
+    // One row of guesses for every player who can be chosen
+    for (const t of new Set(options.map(a => a.target))) {
+      const p = state.players[t];
+      group(`猜${p.name}的手牌是（括號內是你還沒看到的張數）`, options.filter(a => a.target === t).map(a =>
+        button(a, `${CARDS[a.guess][0]} ${CARDS[a.guess][1]}（${state.unseen[a.guess] + (p.known === a.guess ? 1 : 0)}）`)));
+    }
+  } else if (options[0].target !== null && (many || card === "Prince")) {
+    group(card === "Prince" ? "指定誰棄牌重抽" : `對誰打出${CARDS[card][1]}`, options.map(a => button(a, a.target === 0 ? "你自己" : state.players[a.target].name)));
+  } else {
+    let text = `打出${CARDS[card][1]}`;
+    if (card === "Princess") text += "（會直接出局）";
+    else if (["Guard", "Priest", "Baron", "King"].includes(card) && options[0].target === null) text += `（${many ? "其他人都" : "AI "}受保護，沒有效果）`;
+    group("確認出牌", [button(options[0], text, true)]);
   }
 }
 
@@ -242,7 +281,7 @@ function accept(s, error) {
   render();
   if (error) $("substatus").textContent = error;
   // A short pause, so that you can follow the moves
-  if (s.turn === "ai") setTimeout(() => { if (mine === epoch) send("ai"); }, 900);
+  if (s.turn === "ai") setTimeout(() => { if (mine === epoch) send("ai"); }, s.players.length > 2 ? 1300 : 900);
 }
 function lost() {
   $("status").textContent = "連不到程式";
@@ -254,9 +293,16 @@ $("new").onclick = () => {
   const running = state && state.turn !== "match_over" && state.log.length > 1;
   if (!running || confirm("放棄目前的比賽，重新開始嗎？")) newMatch();
 };
-function newMatch() { epoch++; send("new", {agent: $("agent").value, you_first: $("first").value === "you"}); }
+function newMatch() { epoch++; send("new", {agent: $("agent").value, you_first: $("first").value === "you", n_players: Number($("count").value)}); }
+// Only offer the opponents that exist for the chosen number of players
+function listAgents() {
+  const offered = state.agents[$("count").value];
+  for (const o of $("agent").options) o.hidden = o.disabled = !offered.includes(o.value);
+  if (!offered.includes($("agent").value)) $("agent").value = offered.includes("model_argmax") ? "model_argmax" : "rule";
+}
+$("count").onchange = listAgents;
 
-fetch("/api/state").then(r => r.json()).then(s => { $("agent").value = s.agent; accept(s, ""); }).catch(lost);
+fetch("/api/state").then(r => r.json()).then(s => { $("agent").value = s.agent; $("count").value = s.players.length; accept(s, ""); listAgents(); }).catch(lost);
 </script>
 </body>
 </html>
